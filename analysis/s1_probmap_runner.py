@@ -615,6 +615,7 @@ def wait_processes(procs: list[tuple[subprocess.Popen, Path, str]]) -> None:
 
 
 def run_parallel(args, mode: str) -> None:
+    Path(args.out_root).mkdir(parents=True, exist_ok=True)
     procs = []
     for fold in args.folds:
         log = Path(args.out_root) / f"{mode}_fold{fold}.log"
