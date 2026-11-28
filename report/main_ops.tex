@@ -1,0 +1,227 @@
+% === OPS REVISION (Claude, 2026-11-15) ===
+% Snapshot of main.tex taken 14:13 JST, then edited independently.
+% Changes vs. snapshot: see main_ops_CHANGES.md. main.tex is NOT touched by this file.
+% =============================================================================
+% COPYRIGHT AND DISCLAIMER
+% =============================================================================
+% This file is provided as a convenience template for competition participants.
+% By using it, you accept full responsibility for compliance with all applicable
+% copyright, licensing, and usage rules of the Association for Computing
+% Machinery (ACM) and of any LaTeX packages you load (including, without
+% limitation, the "acmart" document class and related ACM materials).
+%
+% Consult ACM's official publication, template, and copyright policies before
+% using this setup for any purpose other than this competition. Do not assume
+% that this template may be reused, redistributed, or submitted elsewhere
+% without independently verifying ACM's current rules.
+%
+% Use of the "acmart" class, the "sigconf" option, or ACM-style formatting in
+% this template does NOT mean that this report, this competition, its organizers,
+% or any resulting PDF is sponsored, endorsed, affiliated with, or published by
+% ACM. ACM trademarks and branding remain the property of ACM.
+%
+% Template packages live in preamble.tex.
+% Citations live in main.bib. Edit this file with your paper content.
+% =============================================================================
+
+\documentclass[sigconf]{acmart}
+\input{preamble}
+
+% Guide styling: no longer needed once the author/affiliation fields below are
+% filled in; guide mode is now off. The title is plain (black) text rather than
+% \guide{}-wrapped: acmart derives PDF metadata (pdftitle) from \title{}, and
+% wrapping it in color/italic-switching macros corrupts that metadata field.
+% A short-title form is passed via \title[short]{full} so the running header on
+% pages 2+ does not collide with the venue line (reviewer feedback, 2026-08-30).
+\guideStylefalse
+
+\begin{document}
+
+\title[Detect, Refine, Resolve]{Detect, Refine, Resolve: Multi-Detector Consensus and Boundary Refinement for Solar Filament Instance Segmentation}
+\subtitle{A Solution to the Solar Filament Segmentation Challenge 2026} % DO NOT CHANGE
+
+\author{Shingo Hara}
+\affiliation{%
+  \institution{ER SYSTEMS, Ltd.}
+  \city{Kanagawa}
+  \country{Japan}
+}
+\email{shingo257@gmail.com}
+\renewcommand{\shortauthors}{Hara}
+
+\begin{abstract}
+    We present a three-stage instance segmentation pipeline --- candidate detection, crop-level boundary refinement, and disjoint ownership resolution --- for the Solar Filament Segmentation Challenge~2026 on GONG H-$\alpha$ observations (Public LB $\mathbf{0.40}$). Under 3-fold cross-validation ($n{=}707$), U-Net crop refinement and ascending-area pixel ownership raise Panoptic Quality (PQ) from $0.3937$ to $0.4426$. An EdgeAttNet-inspired~\cite{edgeattnet2025} attention refiner passed a single-seed gate ($\Delta\mathrm{PQ}{=}{+}0.0028$), but a two-seed matched-parameter ablation showed no detectable edge-prior gain. Error decomposition over thirty-plus experiments showed post-processing was saturated and detector ranking was the bottleneck. Combining three full-data detectors (\texttt{YOLO11m-seg}, \texttt{YOLO26m-seg}, and \texttt{YOLO11m-seg} with mass-preserving anchor equalization, \emph{Small-TAL}, plus training-only \emph{spine} supervision) via 1-to-1 bipartite matching ($2\text{-of-}3$) and 3-vote pixelwise crop majority gave $+0.0081$ PQ over two folds ($n{=}471$, \emph{Small-TAL}) and $+0.0126$ on fold~2 ($n{=}235$). Spine supervision added only an exploratory $+0.0012$ there (and lowered the single detector), so the Public LB step $0.39{\to}0.40$ may be a two-decimal rounding effect.
+\end{abstract}
+
+\maketitle
+
+% ==================================== %
+%              INTRODUCTION            %
+% ==================================== %
+\section{Introduction}
+    This report describes our submitted solution to the Solar Filament Segmentation Challenge~2026~\cite{filament-segmentation-2026}, organized by the Earth-Space AI Research (ESAIR) Lab and scored against the MAGFiLO dataset~\cite{ahmadzadeh2024dataset}. Our approach treats the task as instance segmentation: detect each filament as a separate object, refine its boundary, and reconcile overlapping candidates into a single non-overlapping prediction set. Section~\ref{sec:methodology} describes the pipeline; Section~\ref{sec:evaluation} reports our evaluation protocol, results, and an honest account of what we tried that did \emph{not} work.
+
+% ==================================== %
+%              METHODOLOGY             %
+% ==================================== %
+\section{Methodology}\label{sec:methodology}
+
+\begin{figure*}[t]
+    \centering
+    \begin{tikzpicture}[
+        node distance=6.2mm,
+        box/.style={draw, rounded corners, minimum height=0.92cm, minimum width=2.28cm, align=center, font=\footnotesize, fill=gray!8},
+        arr/.style={-{Latex[length=2mm]}, thick}
+    ]
+        \node[box] (raw) {H-$\alpha$\\FITS/JPEG};
+        \node[box, right=of raw] (prep) {Preprocess\\background flatten +\\CLAHE/black-hat};
+        \node[box, right=of prep] (yolo) {YOLO11/26-seg\\detectors\\(+ Spine/Small-TAL)};
+        \node[box, right=of yolo] (refine) {Edge-attention\\U-Net refiner\\(320px crops)};
+        \node[box, right=of refine] (own) {1-to-1 consensus +\\majority vote +\\area-asc ownership};
+        \node[box, right=of own, fill=gray!18] (final) {Final disjoint\\instance masks};
+        \draw[arr] (raw) -- (prep);
+        \draw[arr] (prep) -- (yolo);
+        \draw[arr] (yolo) -- node[above, font=\scriptsize]{proposals} (refine);
+        \draw[arr] (refine) -- node[above, font=\scriptsize]{refined} (own);
+        \draw[arr] (own) -- (final);
+    \end{tikzpicture}
+    \caption{End-to-end inference pipeline. Model selection uses grouped 3-fold cross-validation (Section~\ref{sec:cv}); our final selection is a 3-detector 1-to-1 consensus + pixel-majority ensemble (LB $\mathbf{0.40}$, upgrading our LB $0.39$ full-data single-detector anchor).}
+    \label{fig:pipeline}
+\end{figure*}
+
+\subsection{Preprocessing}
+    Raw GONG H-$\alpha$ observations are $2048\times2048$ single-channel intensity images. Within the solar disk ($I>\max(4,P_8)$; off-disk pixels zeroed), each image is encoded into 3 channels so the backbone can reuse RGB-pretrained weights on physically meaningful contrast bands: channel~1 clips raw disk intensity to $[P_{0.5},P_{99.5}]$; channel~2 divides by a $\sigma{=}80$\,px Gaussian background estimate (flattening limb darkening), clips to $[P_1,P_{99}]$, and applies CLAHE (clip $2.0$, $16{\times}16$ tiles); channel~3 applies a $31{\times}31$ black-hat transform to channel~2 ($[P_0,P_{99.5}]$) to isolate dark, thin filament detail. (Histogram matching was used only in the rejected pseudo-labeling test.)
+
+\subsection{Detection}
+    Baseline candidates come from \textbf{YOLO11m-seg}~\cite{yolo11} at $1280{\times}1280$ (single class, up to 70 epochs, patience 14, batch 4, seed $3407{+}\text{fold}$, \texttt{deterministic=True}; AdamW $\text{lr}_0{=}7{\times}10^{-4}$, $\text{lr}_f{=}0.05$, weight decay $5{\times}10^{-4}$, 3-epoch warmup; rotation $\pm180^\circ$, translate $0.04$, scale $0.25$, flips $p{=}0.5$, mosaic $0.20$ off last 10 epochs, value jitter $0.18$, mask ratio 2; inference conf $0.26$, NMS IoU $0.55$). Same-split RF-DETR-Seg~\cite{rfdetr2025} trailed raw PQ by $-0.057$. To break the single-detector recall/FP frontier (Section~\ref{sec:strengths}), our primary submission pairs full-data \texttt{YOLO11m-seg} with two orthogonal full-data detectors: \textbf{YOLO26m-seg}~\cite{yolo11} (\texttt{ultralytics}~8.4.120) and \textbf{YOLO11m-seg + Spine-Aux + Small-TAL} trained with (1)~mass-preserving anchor equalization in \texttt{v8SegmentationLoss} ($\mathrm{clamp}(10/c,1,4)$ for a target assigned $c$ of top-$10$ anchors, normalizing positive \texttt{cls/box} and \texttt{seg} sums so conf~$0.26$ calibration stays invariant), and (2)~a training-only stride-8 P3 head ($\lambda_{\text{aux}}{=}0.5$, pos/neg-balanced BCE) on rasterized MAGFiLO \texttt{spine} polylines transformed identically under mosaic/perspective via a reserved pseudo-class.
+
+\subsection{Boundary Refinement}\label{sec:refiner}
+    Raw detector masks are accurate in extent but imprecise at the pixel boundary, which is exactly where the official metric is least forgiving (Section~\ref{sec:evaluation-strategy}). We refine each candidate independently: a square crop is taken around the candidate ($1.65\times$ its bounding box, minimum side 96px, $320\times320$px after resizing), passed through a U-Net refiner, and the resulting probability map is thresholded (0.45) and intersected with the original candidate mask (\emph{shrink} refinement — the refiner may only remove pixels, not add them outside the detector's proposal).
+
+    \textbf{Training data.} Positive crops are generated one per ground-truth instance per annotator (a 3-annotator image contributes up to $3\times$ the crops of a single-annotator image), centered and scaled from that instance's box with the same $1.65\times$-context rule as inference; no hard-negative crops. Augmentation: random $90^\circ$ rotations, flips, mild gamma jitter on the first two channels.
+
+    \textbf{Optimization.} We minimize $0.35\cdot\text{BCE} + 0.65\cdot\text{soft-Dice} + 0.15\cdot\text{boundary-}L_1$, where the boundary term compares a morphological-gradient (dilation$-$erosion, kernel 5) map of prediction and target. AdamW (weight decay $10^{-4}$), lr $2{\times}10^{-4}$ cosine-annealed, AMP, batch size 8. Per-fold refiners train 14 epochs (seed 3407), keeping the best validation crop-Dice checkpoint. The submitted refiner (\texttt{refiner\_all\_data.pt}, \texttt{MediSegEdgeAttUNet}) is fine-tuned from the fold-0 checkpoint on all 707 images for 5 epochs at $0.35\times$ the base lr (Section~\ref{sec:cv}), keeping final-epoch weights frozen across both final submissions.
+
+    Our refiner, \texttt{MediSegEdgeAttUNet}, extends U-Net~\cite{ronneberger2015unet} with one \textbf{edge-guided multi-head self-attention} (EG-MHSA) bottleneck block (8 heads), \emph{inspired by} EdgeAttNet~\cite{edgeattnet2025}: a $3{\times}3$ conv yields an edge prior projected into query and key (not value) before residual and layer norm. Because EdgeAttNet's public code omits this module, our design differs: EdgeAttNet stacks two 4-head blocks and drops positional encodings (22.7M vs.\ 31.0M baseline), whereas ours adds 4.2M (35.24M vs.\ 31.04M), matching EdgeAttNet's ``U-Net + MHSA, no positional encoding'' parameter budget; Section~\ref{sec:evaluation} tests whether the edge prior adds value.
+
+\subsection{Instance Resolution}
+    Refined candidates can still overlap. In the multi-detector setting, proposals ($\ge\!20$\,px at conf $\ge\!0.08$) are first grouped across detectors via greedy descending-IoU \textbf{1-to-1 bipartite matching} ($\text{IoU}\ge 0.45$, at most one proposal per detector per cluster, preventing transitive chaining across adjacent filaments); clusters with $\ge\!2$ detectors above $0.26$ are kept, and 3-member clusters fuse their refined crops by pixelwise majority (\texttt{majority\_3plus}, falling back to highest-confidence member on 2-way matches so thin tips are not clipped). Across surviving instances, we drop candidates $\ge\!90\%$ contained in a larger one and greedily assign pixels in ascending area order ($\ge\!20$\,px kept), which beat confidence-first and area-descending orderings by $0.012$--$0.015$~PQ across all three folds.
+
+\subsection{Cross-Validation and Final Model}\label{sec:cv}
+    The competition provides 707 training observations, each annotated by one or more experts (8{,}199 instance annotations across 1{,}154 image--annotator records; all annotators used as independent targets). We group by observation filename --- preventing duplicate-image leakage across folds, save 8 near-simultaneous multi-site GONG pairs (${\sim}1.1\%$; Section~\ref{sec:results-discussion}) --- and partition into three folds (236/236/235) with a stratified $k$-fold splitter (seed 3407) on quintiles of each image's reference-annotator instance count. One detector and one refiner are trained per fold during model selection. Keeping cross-validated architecture and threshold choices frozen, the final submission retrains the three selected detectors on \emph{all} 707 observations (1{,}154 records, up to 70 epochs after a $+0.0099$ data-scaling gate; Ultralytics \texttt{best.pt} monitored on an in-sample fold) and fine-tunes \texttt{MediSegEdgeAttUNet} on all 707 observations (warm-started from fold~0, 5 epochs, $0.35\times$ base lr, final-epoch weights).
+
+\begin{figure*}[t]
+    \centering
+    \includegraphics[width=0.50\linewidth]{figures/qualitative_comparison.png}
+    \caption{Ground truth vs.\ raw detector vs.\ plain vs.\ edge-attention refiner, fold-0 OOF. \textbf{(a)}: three filaments where edge attention recovers more true extent than plain (IoU $0.36{\rightarrow}0.59$, $0.43{\rightarrow}0.62$, $0.39{\rightarrow}0.56$). \textbf{(b)}: the detector merges two ground-truth instances into one candidate and misses a third; refiners inherit this failure. Single-seed run; the ablation did not reproduce (a).}
+    \label{fig:example}
+\end{figure*}
+
+% ==================================== %
+%              EVALUATION              %
+% ==================================== %
+\section{Evaluation}\label{sec:evaluation}
+
+\subsection{Evaluation Strategy}\label{sec:evaluation-strategy}
+    The competition's official metric is Panoptic Quality (PQ), following the definition of Kirillov et al.~\cite{kirillov2019panoptic} but scored by the competition's own reference implementation~\cite{selfeval2026}, which we replicated locally against that notebook's test cases. Unlike the original PQ formulation's one-to-one Hungarian matching, the competition scorer counts \emph{every} prediction-ground-truth pair with IoU above $0.5$ as a true positive (i.e.\ both sides can be matched multiply), so
+    \[
+        \mathrm{PQ} = \frac{\sum_{(p,g)\in TP}\mathrm{IoU}(p,g)}{|TP| + 0.5|FP| + 0.5|FN|}.
+    \]
+    A prediction with IoU just under 0.5 scores zero \emph{and} incurs a false-positive/false-negative penalty, so near-miss boundary quality dominates the score far more than raw detection recall. Matching is done per (annotator, image) pair and micro-averaged, not averaged per-image.
+
+    Because annotators disagree, we measured a reference-\hspace{0pt}annotation agreement baseline: scoring one expert's annotations as the ``prediction'' against every other expert on the same image, under the identical official rule, gives PQ$=0.3398$ (multi-annotator images only, $n{=}296$; an earlier version trivially included self-matches, inflating it to $0.76$ --- corrected). Not a hard ceiling (ours scores above it); it is a benchmark for labeling-task reproducibility.
+
+    Baseline, refiner, and post-processing choices use the grouped 3-fold split of Section~\ref{sec:cv} with an observation-cluster bootstrap~\cite{efron1993bootstrap} (2000 resamples, PQ as ratio-of-sums) requiring fold-sign agreement and a pooled 95\% CI above zero ($2\times 0.5^3 = \allowbreak 0.25$ for sign alone). Compute-heavy late-stage 3-detector consensus was validated on two held-out folds ($n{=}471$) for \emph{Small-TAL}, whereas adding \emph{Spine-Aux} was evaluated on a single held-out fold (fold~2, $n{=}235$, exploratory without multi-fold CI) plus Public LB (two-decimal display, so $0.39{\rightarrow}0.40$ may reflect a sub-$0.01$ shift). Because roughly $77\%$ of test frames overlap single-expert MAGFiLO~1.0 labels while newer frames carry denser annotations, we also track a $77\%$-GT-subsampled proxy (\emph{Sp-77\%}) on held-out folds. No multiple-testing adjustment is applied across the thirty-plus experiments reusing these splits (fold~2 also informed threshold screening).
+
+\subsection{Results}\label{sec:results-discussion}
+    Table~\ref{tab:results} summarizes our held-out results and matching Public LB scores. Our 3-fold OOF PQ ($0.4426$, plain refiner over 707 images) exceeds the $0.3398$ inter-annotator baseline of Section~\ref{sec:evaluation-strategy}: rather than outperforming humans, training on pooled multi-expert labels converges toward a consensus boundary matching any single held-out annotator more often than two annotators match each other.
+
+    \begin{table}[t]
+    \centering
+    \footnotesize
+    \setlength{\tabcolsep}{3.5pt}
+    \begin{tabularx}{\linewidth}{@{}X r r r@{}}
+    \toprule
+    Configuration & Held-out PQ & SQ / RQ & Public LB \\
+    \midrule
+    \multicolumn{4}{@{}l}{\emph{3-fold CV over all 707 observations:}}\\
+    Raw detector only & $0.3937$ & $0.652$ / $0.604$ & --- \\
+    \quad + plain refiner + resolution & $0.4426$ & $0.678$ / $0.653$ & $0.37^{\ast}$ \\
+    \quad + edge-attention refiner (1 seed) & $0.4454^{\dagger}$ & ---$^{\dagger}$ & $0.39^{\ast}$ \\
+    3-fold YOLO11 ensemble (plain / edge) & --- & --- & $0.37$ / $0.38$ \\
+    Plain U-Net (31.04M params)$^{\ddagger}$ & $0.4418$ & $0.678$ / $0.651$ & --- \\
+    + plain MHSA, no edge prior (35.24M)$^{\ddagger}$ & $0.4432$ & $0.681$ / $0.651$ & $0.39^{\ast}$ \\
+    + edge-guided MHSA (35.24M)$^{\ddagger}$ & $0.4429$ & $0.678$ / $0.653$ & $0.39^{\ast}$ \\
+    \midrule
+    \multicolumn{4}{@{}l}{\emph{Late-stage subset held-out \& full-data submissions (Table~\ref{tab:breakthrough}):}}\\
+    Full-data YOLO11 anchor (\texttt{prod\_v96full}) & --- & --- & $0.39$ \\
+    3-det.\ 1-to-1 (\emph{Small-TAL}, 2-fold $n{=}471$) & $0.4524^{\S}$ & $0.682$ / $0.664$ & $0.39$ \\
+    \textbf{3-det.\ 1-to-1 (\emph{Spine+Small-TAL}, f2 $n{=}235$)} & $\mathbf{0.4580}^{\S}$ & $\mathbf{0.681}$ / $\mathbf{0.672}$ & $\mathbf{0.40}$ \\
+    \bottomrule
+    \end{tabularx}
+    \caption{Held-out PQ/SQ/RQ and Public LB. $^{\ast}$LB $0.37$ used an early fold-0 detector; fold-2 single-detector runs reached $0.39$ across plain-MHSA, fold-2 edge-MHSA, and all-data edge-MHSA refiners. $^{\dagger}$Single-seed $\Delta{=}{+}0.0028$, CI $[0.00091,0.00476]$. $^{\ddagger}$Descriptive 6-run mean across 3 folds $\times$ seeds 3407/8407 (\texttt{output/ablation/}). $^{\S}$Matched subset \texttt{prod} baselines: $0.4443$ ($n{=}471$, $\Delta{=}{+}0.0081$, CI $[0.0030,0.0130]$) and $0.4442$ (fold~2 $n{=}235$, exploratory $\Delta{=}{+}0.0138$).}
+    \label{tab:results}
+    \end{table}
+
+    {\emergencystretch=1.0em\label{sec:matched-param-ablation}\textbf{Matched-parameter ablation.} Single-seed edge-attention deltas over plain U-Net were $+0.0062$, $+0.0009$, and $+0.0012$ (folds 0/1/2, CI $[0.00091,0.00476]$). Running seeds 3407/8407 across all three folds for plain U-Net (31.04M), plain bottleneck MHSA, and edge-guided MHSA (both 35.24M, differing by ${\sim}2{,}100$ params) gave per-fold mean OOF PQ (base / plain-attn / edge-attn): fold~0 $0.4414$ / $0.4413$ / $0.4405$; fold~1 $0.4405$ / $0.4426$ / $0.4417$; fold~2 $0.4434$ / $0.4458$ / $0.4464$. Neither attention variant shows a conclusive gain over plain U-Net (${\sim}0.001$ descriptive difference, negative on fold~0), and edge-minus-plain-attention is $\le\!0$ in two folds (\texttt{output/\allowbreak ablation/}), ruling out a detectable edge-prior effect. An expected-IoU scorer ($+0.0034$ exploratory OOF) dropped to $0.37$ publicly, likely due to non-nested OOF caches. File-name $\chi^2$ tests found no year/site shift ($p{=}0.42/0.94$).\par}
+
+    {\emergencystretch=1.2em\textbf{Submission evidence.} Both final submissions (team \texttt{ERS}) freeze the all-data \texttt{MediSegEdgeAttUNet} (\texttt{refiner\_\allowbreak all\_\allowbreak data.\allowbreak pt}). Our primary selection is our 3-detector consensus (\texttt{cons2of3\_\allowbreak sptal\_\allowbreak maj3}, ref \texttt{58363293}: full-data \texttt{YOLO11m-\allowbreak seg}, \texttt{YOLO26m-\allowbreak seg}, and \texttt{YOLO11m-\allowbreak seg} (\emph{Spine+Small-TAL}) with 1-to-1 $2\text{-of-}3$ matching and \texttt{majority\_\allowbreak 3plus} voting, \textbf{Public LB $0.40$}, ${\sim}1.0$\,s/image on A100), backed up by our single-detector anchor (\texttt{prod\_\allowbreak v96full}, ref \texttt{57897560}, LB $0.39$, ${\sim}1.1$\,s/image on a slower T4; GPUs not directly comparable). Code and all eight LFS checkpoints (${\sim}537$\,MiB) are public at \href{https://github.com/shingo257/solar-filament-2026-solution}{github.\allowbreak com/\allowbreak shingo\allowbreak 257/\allowbreak solar-\allowbreak fila\allowbreak ment-\allowbreak 2026-\allowbreak solution} (\texttt{solar\_\allowbreak fila\allowbreak ment\_\allowbreak sub\allowbreak mission\_\allowbreak repro\allowbreak duction.\allowbreak ipynb}, \texttt{SOLAR\_\allowbreak SUB\allowbreak MISSION\_\allowbreak VARIANT\allowbreak =\allowbreak cons2of3\_\allowbreak sptal\_\allowbreak maj3}; clean-room A100 run matched $1{,}135/\allowbreak 1{,}136$ instances, $99.91\%$, mean IoU $0.9998$), alongside \texttt{data/\allowbreak grouped\_\allowbreak folds\_\allowbreak train.\allowbreak csv} (\texttt{febb3f67\ldots}; 8 multi-site GONG pairs, ${\sim}1.1\%$, shared across arms) and \texttt{data/\allowbreak grouped\_\allowbreak folds.\allowbreak csv} (\texttt{24367120\ldots}).\par}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.56\linewidth]{figures/error_anatomy.png}
+    \caption{Fold-2 residual errors (\texttt{prod}, conf $0.26$). \textbf{(a)}~Proposal-blind FN: GT outline (green) has no candidate even down to conf $0.02$ (at conf $0.26$, $65\%$ of FNs lack an $\mathrm{IoU}{\ge}0.3$ proposal; $43\%$ lack an $\mathrm{IoU}{>}0.5$ candidate down to $0.02$). \textbf{(b)}~Near-miss: prediction (red) covers part of the instance (IoU $0.404$), counting as both FP and FN.}
+    \label{fig:anatomy}
+\end{figure}
+
+\subsection{Strengths and Weaknesses}\label{sec:strengths}
+    \textbf{Strengths.} Five candidates were rejected under independent fold confirmation, bootstrap intervals, or matched LB checks (mask fusion, threshold retuning, refiner retraining, pseudo-labeling, 3-fold ensembling). The first accepted change --- edge-guided attention --- did not survive the matched-parameter, two-seed check (Section~\ref{sec:results-discussion}), suggesting that fold-sign agreement plus a single-seed bootstrap CI cannot isolate a specific mechanism without a matched multi-seed control.
+
+    \textbf{Weaknesses.} Hard misses ($\mathrm{IoU}{\le}0.3$: 2{,}138 FN, 1{,}561 FP, 707-image OOF) dominate; Figure~\ref{fig:example}(b) shows an instance-separation failure boundary refinement cannot fix. Fold-2 \texttt{prod} error decomposition at conf $0.26$ (Figure~\ref{fig:anatomy}) attributes $65\%$ of FNs ($691/1{,}064$) to cases with no $\mathrm{IoU}{\ge}0.3$ proposal at $0.26$ (median $714$\,px, mostly single-annotator objects), whereas a low-confidence sweep finds an $\mathrm{IoU}{>}0.5$ candidate in $[0.02,0.26)$ for $57\%$ of the $953$ ``primary'' FNs ($543/953$; a different denominator from the $1{,}064$ above). Over twenty-five mechanisms (within our thirty-plus total experiments) failed the frozen-point gate ($\Delta\mathrm{PQ}<+0.005$) or fold replication across six families: \emph{training tricks} (EMA, multi-channel refiner, copy-paste, dense oversampling, DT loss); \emph{extra proposal sources} (sub-threshold rescue; RF-DETR union, $-0.028$; semantic U-Net union, $-0.031$; $2{\times}2$ tiling, $-0.033$); \emph{label structure} (soft/union labels); \emph{auxiliary signals} (temporal neighbors, magnetograms); \emph{verifiers} (CNN verifier AUC $0.64<$ conf $0.80$); and \emph{SimCLR pretraining} ($-0.004$). Expert pairs agree at matched IoU $0.634$ ($56\%$ cross-annotator recall), yet human-level detection would reach PQ ${\approx}0.53$--$0.55$ under per-(annotator, image) scoring, so the binding limit is detector ranking rather than label ceiling.
+
+    A terminal 3-fold audit ($0.446\pm0.001$) showed ${\sim}24\%$ of emitted instances have negative marginal value, yet a 19-feature emission gate lost $0.008$--$0.029$ per fold, and overlapping-mask probes ($+0.013$/$+0.06$ locally) were rejected at ingestion because the host scores only strictly disjoint sets --- closing the post-processing space. An initial consensus run (YOLO11m, $3{\times}3$ crop-tile, YOLO26m) had to retract its $+0.0116$ fold-2 reading after catching eval-fold leakage in the crop detector; rebuilt leak-free, it gave $+0.0030$ (fold~0) and $+0.0086$ (fold~2), scoring $0.39$ publicly. Replacing transitive clustering and the weak crop detector with 1-to-1 bipartite matching, \texttt{majority\_3plus} crop voting, \emph{Small-TAL} ($+0.0081$ 2-fold PQ, $n{=}471$, 95\% CI $[0.0030,0.0130]$, $P(\Delta{>}0){=}0.9995$), with training-only \emph{Spine-Aux} ($\lambda_{\text{aux}}{=}0.5$, 100\% valid spines across all 8{,}199 annotations) raised held-out fold~2 to $0.4580$; \emph{Spine-Aux} itself adds only $+0.0012$ ($0.4568{\to}0.4580$) and lowers the single detector ($0.4505{\to}0.4480$) (Table~\ref{tab:breakthrough}, Figure~\ref{fig:breakthrough}; single-fold $\Delta{=}{+}0.0138$ over \texttt{prod}, $+0.0126$ without Spine-Aux, FP $-15.7\%$, $+15$ TP; Sp-77\% $0.4028$ vs.\ $0.3896$) and reached Public LB $\mathbf{0.40}$. \textbf{Future work:} multi-fold \emph{Spine-Aux} + temporal-block validation and joint detector--refiner training.
+
+\begin{table}[t]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{3.2pt}
+\begin{tabularx}{\linewidth}{@{}X r r r r@{}}
+\toprule
+Held-out Fold-2 arm ($n{=}235$, conf $0.26$) & PQ & TP / FP & Sp-77\% & LB \\
+\midrule
+\texttt{YOLO11m-seg} (\texttt{prod}) & $0.4442$ & $1715 / 750$ & $0.3896$ & $0.39$ \\
+\texttt{YOLO26m-seg} (low-FP partner) & $0.4435$ & $1622 / 585$ & $0.3918$ & --- \\
+\texttt{YOLO11m} + \emph{Small-TAL} & $0.4505$ & $1735 / 736$ & $0.3950$ & $0.39$ \\
+\texttt{YOLO11m} + \emph{Spine} + \emph{Small-TAL} & $0.4480$ & $1734 / 746$ & $0.3927$ & --- \\
+Transitive 3-det.\ (CropTile, leak-free) & $0.4528$ & --- & --- & $0.39$ \\
+1-to-1 $2\text{-of-}3$ + \texttt{best\_member} (\emph{Small-TAL}) & $0.4545$ & $1718 / 650$ & $0.3997$ & --- \\
+1-to-1 $2\text{-of-}3$ + \texttt{maj3} (\emph{Small-TAL})$^{\ast}$ & $0.4568$ & $1723 / 641$ & $0.4017$ & $0.39$ \\
+\textbf{1-to-1 $2\text{-of-}3$ + \texttt{maj3} (\emph{Spine+Small-TAL})} & $\mathbf{0.4580}$ & $\mathbf{1730 / 632}$ & $\mathbf{0.4028}$ & $\mathbf{0.40}$ \\
+\bottomrule
+\end{tabularx}
+\caption{Held-out Fold-2 breakdown of the $0.39{\rightarrow}0.40$ progression (Sp-77\%: $77\%$-subsampled-GT sparse-label proxy PQ; LB: two-decimal full-data Public LB). $^{\ast}$2-fold ($n{=}471$) PQ $0.4524$, Sp-77\% $0.3973$; \emph{+Spine-Aux} row is exploratory on fold~2.}
+\label{tab:breakthrough}
+\end{table}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.84\linewidth]{figures/consensus_breakthrough.png}
+    \caption{Fold-2 OOF comparison: single \texttt{prod} (LB $0.39$) vs.\ 3-detector 1-to-1 \texttt{cons2of3\_sptal\_maj3} (LB $\mathbf{0.40}$). \textbf{(a)}~Small filament missed by \texttt{prod} recovered via \texttt{YOLO26} + \emph{Spine+Small-TAL} agreement (IoU $0{\rightarrow}0.84$). \textbf{(b)}~Unannotated solo FP ($1{,}436$\,px) suppressed while preserving the adjacent filament (IoU $0.79$).}
+    \label{fig:breakthrough}
+\end{figure}
+
+% ==================================== %
+%            ACKNOWLEDGMENT            %
+% ==================================== %
+\section{Acknowledgment}\label{sec:acknowledgment}
+    % Do not change
+    The organization of the Filament Segmentation Challenge 2026 is partially supported by the U.S. National Science Foundation (NSF) under Grant No. 2209912 and 2433781, directorate for Computer and Information Science and Engineering (CSE), and Office of Advanced Cyberinfrastructure (OAC), and Grant No. 2511630, AST Division Of Astronomical Sciences and MPS Directorate for Mathematical and Physical Sciences.
+
+    The Filament Segmentation Challenge 2026 is sponsored by the U.S. National Science Foundation (NSF) National Solar Observatory (NSO).
+
+    This work utilizes GONG data obtained by the NSO Integrated Synoptic Program, managed by the National Solar Observatory, which is operated by the Association of Universities for Research in Astronomy (AURA), Inc. under a cooperative agreement with the National Science Foundation and with contribution from the National Oceanic and Atmospheric Administration. The GONG network of instruments is hosted by the Big Bear Solar Observatory, High Altitude Observatory, Learmonth Solar Observatory, Udaipur Solar Observatory, Instituto de Astrof\'{i}sica de Canarias, and Cerro Tololo Interamerican Observatory.
+
+\bibliographystyle{ACM-Reference-Format}
+{\footnotesize\setlength{\bibsep}{2pt}\bibliography{main}}
+
+\end{document}

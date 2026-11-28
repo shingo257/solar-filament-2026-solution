@@ -66,6 +66,19 @@
   .foot { color: var(--muted); font-size: 12px; margin-top: 48px; border-top: 1px solid var(--line); padding-top: 12px; }
   code { background: #eef1f6; padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
   .quote { border-left: 3px solid var(--line); padding-left: 12px; color: var(--muted); font-size: 13.5px; margin: 10px 0; }
+
+  .twrap { overflow-x: auto; -webkit-overflow-scrolling: touch; margin: 12px 0; }
+  .twrap table { margin: 0; min-width: 560px; }
+  pre { overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  @media (max-width: 640px) {
+    body { padding: 16px 10px 60px; font-size: 16px; line-height: 1.75; }
+    h1 { font-size: 21px; }
+    h2 { font-size: 17px; margin: 32px 0 10px; }
+    h3 { font-size: 15.5px; }
+    .card, section, div.card { padding: 12px 12px; }
+    table { font-size: 12.5px; }
+    th, td { padding: 5px 7px; }
+  }
 </style>
 </head>
 <body>
@@ -375,5 +388,14 @@
 </ol>
 </section>
 
+<script>
+document.querySelectorAll('main table').forEach(function(t){
+  if (t.parentNode.classList && t.parentNode.classList.contains('twrap')) return;
+  var d = document.createElement('div');
+  d.className = 'twrap';
+  t.parentNode.insertBefore(d, t);
+  d.appendChild(t);
+});
+</script>
 </body>
 </html>
