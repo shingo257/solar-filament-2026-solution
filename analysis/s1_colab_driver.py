@@ -132,7 +132,14 @@ def main() -> int:
         if rc == 0:
             tar_local = args.out_root / "s1_output.tar"
             meta_local = args.out_root / "s1_output_tar.json"
-            run([COLAB, "download", "/content/s1_output_tar.json", meta_local, "-s", args.session])
+            meta_dl = run(
+                [COLAB, "download", "/content/s1_output_tar.json", meta_local, "-s", args.session],
+                check=False,
+                capture=True,
+            )
+            if meta_dl.returncode != 0 or not meta_local.exists():
+                receipt["artifact_error"] = (meta_dl.stdout or "")[-2000:]
+                raise RuntimeError("bootstrap ended without s1_output_tar.json; treating run as failed")
             run([COLAB, "download", "/content/s1_output.tar", tar_local, "-s", args.session])
             receipt["artifact_local"] = str(tar_local)
             receipt["artifact_bytes"] = tar_local.stat().st_size

@@ -28,7 +28,20 @@ WORK = ROOT / "s1_work"
 
 def run(cmd, **kw):
     print("+ " + " ".join(map(str, cmd)), flush=True)
-    subprocess.run(list(map(str, cmd)), check=True, **kw)
+    proc = subprocess.Popen(
+        list(map(str, cmd)),
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        bufsize=1,
+        **kw,
+    )
+    assert proc.stdout is not None
+    for line in proc.stdout:
+        print(line, end="", flush=True)
+    rc = proc.wait()
+    if rc != 0:
+        raise subprocess.CalledProcessError(rc, cmd)
 
 
 def pip_install():
@@ -67,7 +80,10 @@ def download_data():
         print("competition data already present", flush=True)
         return train
     DATA.mkdir(exist_ok=True)
-    run([sys.executable, "-m", "kaggle", "competitions", "download", "filament-segmentation-2026", "-p", DATA])
+    kaggle_exe = shutil.which("kaggle")
+    if not kaggle_exe:
+        raise RuntimeError("kaggle console script not found after pip install")
+    run([kaggle_exe, "competitions", "download", "filament-segmentation-2026", "-p", DATA])
     for zpath in sorted(DATA.glob("*.zip")):
         print("extracting", zpath, flush=True)
         with zipfile.ZipFile(zpath) as zf:
