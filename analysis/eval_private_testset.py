@@ -109,7 +109,7 @@ def evaluate(preds: dict[str, list[dict]], gt: dict[str, list[tuple[str, list[di
         n_images += 1
         for _rec, gt_rles in records:
             if gt_rles and pred_rles:
-                mat = np.asarray(mask_utils.iou(pred_rles, gt_rles, [0] * len(gt_rles)), np.float64)
+                mat = np.asarray(mask_utils.iou(pred_rles, gt_rles, [0] * len(gt_rles)), np.float64).T
                 pq.add_matrix(mat, len(gt_rles), len(pred_rles))
             else:
                 pq.add_matrix(np.zeros((len(gt_rles), len(pred_rles))), len(gt_rles), len(pred_rles))
