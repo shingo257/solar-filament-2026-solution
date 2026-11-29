@@ -59,3 +59,9 @@ canonical pool は levels 0.05-0.90 step0.05・merge_ratio=1.0 の dense compone
 98,640 tree nodes に D4 view・v140 detector・tree 内在・intensity 特徴を付与し、LightGBM cross-fit + 厳密 tree-DP を評価した。v2 scorer は held-out score-target 相関 fold0 0.690 / fold2 0.716、fixed tau=0.25 の raw OOF PQ は fold0 0.4600 / fold2 0.4624。parent/child shell mass 特徴で fold0 は 0.4622 まで微増したが、fold2 は横ばいだった。two-head scoring は fold0 改善・fold2 悪化で採用保留。
 
 winner 式 boundary redraw は raw から安定的に改善し、v2 baseline で fold0 0.4627 / fold2 0.4657。ただし TP 増加は 3-5 件だけで、SQ 改善が主効果だった。radius/component-area grid でも半径2の既定 redraw を大きく上回らず、boundary 後処理は饱和した。残りの 0.48 との差約0.015 は、正しい nested scale と false-positive 抑制を識別する evidence が必要である。per-view connected-component stability 特徴は fold0 を改善するが fold2 で不安定で、既定 redraw 適用の現行 best は fold0 0.4674 / fold2 0.4633 (mean 0.4654)。0.48 との残差は約0.015。次の主対象は独立 U-Net evidence で、現在 Colab T4 で ResNet34/ConvNeXt-long の evidence model を学習中。
+
+### S3/S4 第三段結果: leaves7 + redraw で mean 0.4671、残り 0.013
+
+188 features の scorer について capacity/target/weighting/seed sweep を行った。大きい LightGBM (leaves31) は fold 間で不安定で、inner train と test の両方で leaves7/min60 が最も頑健だった。raw mean target、uniform weighting、invsqrt node weighting、seed10 averaging はいずれも改善しなかった。採用構成 leaves7/min60/lr0.05/seed3 の redraw 後 OOF PQ は **fold0 0.4667 / fold2 0.4676、mean 0.4671**。0.48 との残差は約 **0.013**。
+
+error analysis では、selected false positive の約半分は GT overlap がほぼ無い clear false positive、残りは raw mean target 0.4-0.5 の near-miss scale/boundary 難例だった。同じ S1 model の D4 view stability だけでは分離が不足しているため、次の主対象は変わらず独立 U-Net evidence。ResNet34 evidence model の学習は完了し inference に入っている。ConvNeXt-long model は L4 で学習中。

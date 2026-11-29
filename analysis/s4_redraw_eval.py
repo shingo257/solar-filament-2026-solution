@@ -94,7 +94,7 @@ def encode_sparse(mask: np.ndarray) -> dict:
 
 
 def process_image(job):
-    fold, shard_path, cache_path, score_rows, tau, radius = job
+    fold, shard_path, cache_path, score_rows, tau, radius, cache_path2 = job
     payload = load_shard(Path(shard_path))
     nodes = payload["nodes"]
     stem = payload["file"]
@@ -105,7 +105,9 @@ def process_image(job):
     roots = [n["index"] for n in nodes if int(n["parent"]) < 0]
     selected = select_antichain_forest(children, roots, scores, tau=tau)
     entries = sorted(((int(i), float(scores[i])) for i in selected), key=lambda x: -x[1])
-    probability = np.load(cache_path)["mean"][0]
+    probability = np.load(cache_path)["mean"][0].astype(np.float32)
+    if cache_path2 is not None:
+        probability = (probability + np.load(cache_path2)["mean"][0].astype(np.float32)) * 0.5
     raw = []
     redrawn = []
     painted = np.zeros((2048, 2048), dtype=bool)
@@ -124,6 +126,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--tree-root", type=Path, default=DEFAULT_TREE)
     parser.add_argument("--artifact-root", type=Path, default=DEFAULT_ARTIFACT)
+    parser.add_argument("--secondary-artifact-root", type=Path, default=None)
     parser.add_argument("--scores", type=Path, default=DEFAULT_SCORES)
     parser.add_argument("--tau", type=float, default=0.25)
     parser.add_argument("--radius", type=int, default=2)
@@ -141,7 +144,10 @@ def main() -> None:
             part = fold_scores[fold_scores.file == stem]
             rows = list(zip(part.node_index.to_numpy(), part.score.to_numpy()))
             cache = args.artifact_root / "view_cache" / f"fold{fold}" / f"{stem}.npz"
-            jobs.append((fold, shard, cache, rows, args.tau, args.radius))
+            cache2 = None
+            if args.secondary_artifact_root is not None:
+                cache2 = args.secondary_artifact_root / "view_cache" / f"fold{fold}" / f"{stem}.npz"
+            jobs.append((fold, shard, cache, rows, args.tau, args.radius, cache2))
     if args.limit:
         jobs = jobs[: args.limit]
     raw_map = {(0, None): None}

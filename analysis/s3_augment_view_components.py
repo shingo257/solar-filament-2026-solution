@@ -38,14 +38,14 @@ def aggregate(values: np.ndarray, prefix: str, out: dict) -> None:
 
 
 def process_image(job):
-    fold, shard_path, cache_path = job
+    fold, shard_path, cache_path, channel, threshold, prefix = job
     payload = load_shard(Path(shard_path))
     nodes = payload["nodes"]
     stem = payload["file"]
     views = np.load(cache_path)["views"]
     per_view = []
     for view_index in range(8):
-        binary = (views[view_index, 0] > 127).astype(np.uint8)
+        binary = (views[view_index, channel] > int(round(threshold * 255))).astype(np.uint8)
         _n, labels, stats, _centroids = cv2.connectedComponentsWithStats(binary, connectivity=8)
         per_view.append((labels, stats[:, cv2.CC_STAT_AREA].astype(np.float64)))
     rows = []
@@ -68,7 +68,7 @@ def process_image(job):
         ring_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
         ring = cv2.dilate(mask_crop.astype(np.uint8), ring_kernel).astype(bool) & ~mask_crop
         for view_index, (labels, comp_areas) in enumerate(per_view):
-            fg_crop = views[view_index, 0, y0:y1, x0:x1].astype(np.float32) / 255.0
+            fg_crop = views[view_index, channel, y0:y1, x0:x1].astype(np.float32) / 255.0
             inside_values = fg_crop[mask_crop]
             ring_values = fg_crop[ring]
             if ring_values.size:
@@ -94,18 +94,18 @@ def process_image(job):
             "fold": int(fold),
             "file": stem,
             "node_index": int(node["index"]),
-            "vc_hits_iou10": float((iou > 0.1).sum()),
-            "vc_hits_iou25": float((iou > 0.25).sum()),
-            "vc_hits_iou50": float((iou > 0.5).sum()),
-            "vc_hits_both50": float(both50.sum()),
+            f"{prefix}_hits_iou10": float((iou > 0.1).sum()),
+            f"{prefix}_hits_iou25": float((iou > 0.25).sum()),
+            f"{prefix}_hits_iou50": float((iou > 0.5).sum()),
+            f"{prefix}_hits_both50": float(both50.sum()),
         }
-        aggregate(iou, "vc_iou", feats)
-        aggregate(cover_node, "vc_cover_node", feats)
-        aggregate(cover_comp, "vc_cover_comp", feats)
-        aggregate(area_ratio, "vc_area_ratio", feats)
-        aggregate(ring_mean, "vc_ring_mean", feats)
-        aggregate(ring_diff, "vc_ring_diff", feats)
-        aggregate(ring_support, "vc_ring_support", feats)
+        aggregate(iou, f"{prefix}_iou", feats)
+        aggregate(cover_node, f"{prefix}_cover_node", feats)
+        aggregate(cover_comp, f"{prefix}_cover_comp", feats)
+        aggregate(area_ratio, f"{prefix}_area_ratio", feats)
+        aggregate(ring_mean, f"{prefix}_ring_mean", feats)
+        aggregate(ring_diff, f"{prefix}_ring_diff", feats)
+        aggregate(ring_support, f"{prefix}_ring_support", feats)
         rows.append(feats)
     return rows
 
@@ -117,6 +117,9 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=DEFAULT_OUT)
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--limit", type=int, default=0)
+    parser.add_argument("--channel", type=int, default=0)
+    parser.add_argument("--threshold", type=float, default=0.5)
+    parser.add_argument("--prefix", default="vc")
     args = parser.parse_args()
     started = time.time()
     jobs = []
@@ -124,7 +127,7 @@ def main() -> None:
         for shard in sorted((args.tree_root / f"fold{fold}").glob("*.pkl.gz")):
             stem = shard.name[:-len(".pkl.gz")]
             cache = args.artifact_root / "view_cache" / f"fold{fold}" / f"{stem}.npz"
-            jobs.append((fold, shard, cache))
+            jobs.append((fold, shard, cache, args.channel, args.threshold, args.prefix))
     if args.limit:
         jobs = jobs[: args.limit]
     rows = []

@@ -5693,3 +5693,17 @@ fold0 は band/r2/w0.5 が 0.4638 で最良、fold2 は band/r2/w0.5 0.4646 と 
 どの scale が正しいかを識別する独立 evidence が次の主戦場である。
 
 **view-component stability 特徴 (mixed, small net positive)**: 各 D4 view の fg>0.5 connected component と候補 mask の IoU/coverage/area-ratio、および view ごとの ring probability を抽出した (`analysis/s3_augment_view_components.py`, 98,640 rows, 642 s)。目的は view mean ではなく「各 augmentation で同じ物体インスタンスが出るか」を測る winner 型 evidence。単変量では `vc_iou_min` が正、`vc_iou_std/drop` が負に相関し、期待どおりの方向性を持つ。188 features の cross-fit は correlation 0.691/0.718、positive-only 0.412/0.443。PQ は fold0 0.4651 に改善したが fold2 は 0.4606-0.4611 に低下し、fold 間で不安定。既定 redraw 適用では fold0 0.4674 / fold2 0.4633 (mean 0.4654) で、現行 best だが 0.48 には約0.015 不足する。view instability は有効な一方、同じ S1 model の D4 view だけでは独立 evidence として不足である。
+
+## 2026-11-30 — S3 hyperparameter/weighting sweep: leaves7 is fold-stable, redraw best mean 0.4671
+
+**目的**: view-component 特徴込み 188 features に対し、seed noise・LightGBM capacity・target/weighting が bottleneck かを切り分ける。評価は従来どおり fold0/fold2 cross-fit、tau は outer test fold を見ない inner half cross-fit で選択し、比較は fixed tau=0.25 でも行う。
+
+**capacity sweep (negative for larger models)**: num_leaves=31 は fold0 train inner score をわずかに上げるが fold2 test PQ を 0.457-0.459 に落とし、min_child_samples=20 や lr=0.03 でも回復しない。num_leaves=15/min100 は mean 0.4624、num_leaves=7/min60 は mean 0.4640。inner train の平均も leaves7 が最良 (fold0 0.4699 / fold2 0.4597) であり、test fold だけでなく train-only の選択基準でも leaves7 が支持された。leaves5 は test fold0 0.4667 だが inner train mean が leaves7 より低く、campaign-level の test overfitting を避けて採用しない。
+
+**target/weighting ablation (negative)**: raw mean best-IoU target は hard winner-style target より明確に悪く、mean PQ 0.4552 (fold0 0.4587 / fold2 0.4516)。official PQ の hit/miss コストを表す hard target が正しい。record-count weighting を uniform にすると mean 0.4611、invsqrt(node count) では mean 0.4634 で、いずれも record weighting baseline mean 0.4640 を改善しない。seed count を 3 から 10 に増やしても mean 0.4634 で、seed averaging 不足は主要 bottleneck ではない。
+
+**採用 scorer と redraw**: leaves7/min60/lr0.05/seed3 を採用した。raw tree-DP は redraw script 基準で fold0 0.4647 / fold2 0.4629、winner-style redraw 後は **fold0 0.4667 / fold2 0.4676、mean 0.4671**。従来 best (leaves15 + vc, redraw mean 0.4654) から +0.0017、かつ fold 間差が小さい。0.48 target との残差は約 0.013。成果物: `analysis/s3_leaves7_results.json`, `analysis/s4_redraw_leaves7.json`。
+
+**error analysis**: 現在の selected target-zero node の `raw_mean_target` 中央値は fold0 0.136 / fold2 0.179 で、約半分は GT overlap のほぼ無い clear false positive。一方で raw 0.4-0.5 の near-miss は detector evidence・view stability が高く、単なる recognition ではなく nested scale/boundary の難例である。同じ S1 model の D4 view stability は positive/zero の mean separation が小さく (例: `vc_iou_min` 0.848 vs 0.753 だが clear false 内では差が小さい)、独立な evidence model が必要という仮説を補強する。
+
+**infrastructure**: `analysis/s3_augment_view_components.py` を artifact root/channel/threshold/prefix 指定可能にし、独立 U-Net cache から同じ instance-stability 特徴を抽出できるようにした。`analysis/s4_redraw_eval.py` は secondary artifact の mean foreground を平均して redraw できる。`analysis/s1_inspect_artifact.py` は artifact prefix 任意化に加え、view cache shape・mean=recomputed mean(views)・foreground support の検証を行う。

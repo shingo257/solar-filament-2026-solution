@@ -72,14 +72,14 @@ def evaluate_selection(pack, scores, tau, fold_gt):
     return official_score(dp_predictions(pack, scores, tau), fold_gt)
 
 
-def fit_seed_ensemble(train: pd.DataFrame, features: list[str], weights: pd.Series, n_estimators: int, predict_parts: list[pd.DataFrame]):
+def fit_seed_ensemble(train: pd.DataFrame, features: list[str], weights: pd.Series, n_estimators: int, predict_parts: list[pd.DataFrame], seed_count: int = 3, num_leaves: int = 15, min_child_samples: int = 60, learning_rate: float = 0.05):
     """Fit the reference-style three-seed LightGBM ensemble."""
     predictions = [np.zeros(len(part), dtype=np.float64) for part in predict_parts]
     first_model = None
-    for seed in (3407, 3408, 3409):
+    for seed in range(3407, 3407 + seed_count):
         model = lgb.LGBMRegressor(
-            n_estimators=n_estimators, learning_rate=0.05, num_leaves=15,
-            min_child_samples=60, subsample=0.8, colsample_bytree=0.8,
+            n_estimators=n_estimators, learning_rate=learning_rate, num_leaves=num_leaves,
+            min_child_samples=min_child_samples, subsample=0.8, colsample_bytree=0.8,
             subsample_freq=1, reg_lambda=1.0, random_state=seed, n_jobs=8,
         )
         model.fit(train[features], train[FIT_TARGET], sample_weight=weights)
@@ -88,25 +88,25 @@ def fit_seed_ensemble(train: pd.DataFrame, features: list[str], weights: pd.Seri
         for out, part in zip(predictions, predict_parts):
             out += model.predict(part[features])
     for out in predictions:
-        out /= 3.0
+        out /= float(seed_count)
     return predictions, first_model
 
 
-def fit_two_head_ensemble(train: pd.DataFrame, features: list[str], weights: pd.Series, n_estimators: int, predict_parts: list[pd.DataFrame]):
+def fit_two_head_ensemble(train: pd.DataFrame, features: list[str], weights: pd.Series, n_estimators: int, predict_parts: list[pd.DataFrame], seed_count: int = 3, num_leaves: int = 15, min_child_samples: int = 60, learning_rate: float = 0.05):
     """Existence classifier x positive-IoU regressor, averaged over three seeds."""
     predictions = [np.zeros(len(part), dtype=np.float64) for part in predict_parts]
     positive = train[FIT_TARGET] > 0
     first_model = None
-    for seed in (3407, 3408, 3409):
+    for seed in range(3407, 3407 + seed_count):
         clf = lgb.LGBMClassifier(
-            n_estimators=n_estimators, learning_rate=0.05, num_leaves=15,
-            min_child_samples=60, subsample=0.8, colsample_bytree=0.8,
+            n_estimators=n_estimators, learning_rate=learning_rate, num_leaves=num_leaves,
+            min_child_samples=min_child_samples, subsample=0.8, colsample_bytree=0.8,
             subsample_freq=1, reg_lambda=1.0, random_state=seed, n_jobs=8,
         )
         clf.fit(train[features], positive.astype(int), sample_weight=weights)
         reg = lgb.LGBMRegressor(
-            n_estimators=n_estimators, learning_rate=0.05, num_leaves=15,
-            min_child_samples=60, subsample=0.8, colsample_bytree=0.8,
+            n_estimators=n_estimators, learning_rate=learning_rate, num_leaves=num_leaves,
+            min_child_samples=min_child_samples, subsample=0.8, colsample_bytree=0.8,
             subsample_freq=1, reg_lambda=1.0, random_state=seed, n_jobs=8,
         )
         reg.fit(train.loc[positive, features], train.loc[positive, FIT_TARGET], sample_weight=weights.loc[positive])
@@ -115,7 +115,7 @@ def fit_two_head_ensemble(train: pd.DataFrame, features: list[str], weights: pd.
         for out, part in zip(predictions, predict_parts):
             out += clf.predict_proba(part[features])[:, 1] * np.maximum(reg.predict(part[features]), 0.0)
     for out in predictions:
-        out /= 3.0
+        out /= float(seed_count)
     return predictions, first_model
 
 
@@ -180,6 +180,19 @@ def add_tree_shell_features(df: pd.DataFrame, tree_root: Path) -> None:
                     df.at[row_index, "parent_child_shell_delta"] = df.at[row_index, "parent_shell_mean"] - childmax_shell_mean
 
 
+def row_weights(rows: pd.DataFrame, gt: dict, mode: str) -> pd.Series:
+    base = rows["file"].map(lambda fn: len(gt.get(fn, []))).astype(float)
+    if mode == "record":
+        return base
+    if mode == "uniform":
+        return pd.Series(1.0, index=rows.index)
+    if mode == "invsqrt_nodes":
+        return base / np.sqrt(rows["image_nodes"].clip(lower=1.0))
+    if mode == "inv_nodes":
+        return base / rows["image_nodes"].clip(lower=1.0)
+    raise ValueError(mode)
+
+
 def stable_half(file_name: str) -> int:
     return hashlib.md5(file_name.encode("utf-8")).digest()[0] & 1
 
@@ -194,14 +207,19 @@ def main() -> None:
     parser.add_argument("--scores-out", type=Path, default=None)
     parser.add_argument("--two-head", action="store_true")
     parser.add_argument("--target-column", choices=["target", "raw_mean_target"], default="target")
-    parser.add_argument("--extra-features", type=Path, default=None)
+    parser.add_argument("--extra-features", type=Path, action="append", default=[])
+    parser.add_argument("--num-leaves", type=int, default=15)
+    parser.add_argument("--min-child-samples", type=int, default=60)
+    parser.add_argument("--learning-rate", type=float, default=0.05)
+    parser.add_argument("--weight-mode", choices=["record", "uniform", "invsqrt_nodes", "inv_nodes"], default="record")
+    parser.add_argument("--seed-count", type=int, default=3)
     args = parser.parse_args()
     started = time.time()
     payload = pickle.load(open(args.dataset, "rb"))
     df = pd.DataFrame(payload["rows"])
     df[FIT_TARGET] = df[args.target_column].astype(float)
-    if args.extra_features is not None:
-        extra = pickle.load(open(args.extra_features, "rb"))
+    for extra_path in args.extra_features:
+        extra = pickle.load(open(extra_path, "rb"))
         before = len(df)
         df = df.merge(extra, on=["fold", "file", "node_index"], how="left", validate="one_to_one")
         if len(df) != before:
@@ -238,7 +256,7 @@ def main() -> None:
     for fold in (0, 2):
         packs[fold] = prepare_pack(args.tree_root, fold, df[df.fold == fold])
         fold_gts[fold] = {stem: gt[stem] for stem in packs[fold]}
-    results = {"features": features, "rows": len(df), "fit_target": args.target_column, "folds": {}}
+    results = {"features": features, "rows": len(df), "fit_target": args.target_column, "num_leaves": args.num_leaves, "min_child_samples": args.min_child_samples, "learning_rate": args.learning_rate, "n_estimators": args.n_estimators, "weight_mode": args.weight_mode, "seed_count": args.seed_count, "folds": {}}
     crossfit_scores = []
     taus = [round(x, 2) for x in np.arange(0.05, 0.46, 0.05)]
 
@@ -254,8 +272,8 @@ def main() -> None:
             validation_files = {fn for fn in train_files if stable_half(fn) == half}
             inner_val = train[train.file.isin(validation_files)].copy()
             inner_train = train[~train.file.isin(validation_files)].copy()
-            inner_weights = inner_train["file"].map(lambda fn: len(gt.get(fn, []))).astype(float)
-            (inner_val_pred,), _ = (fit_two_head_ensemble if args.two_head else fit_seed_ensemble)(inner_train, features, inner_weights, args.n_estimators, [inner_val])
+            inner_weights = row_weights(inner_train, gt, args.weight_mode)
+            (inner_val_pred,), _ = (fit_two_head_ensemble if args.two_head else fit_seed_ensemble)(inner_train, features, inner_weights, args.n_estimators, [inner_val], args.seed_count, args.num_leaves, args.min_child_samples, args.learning_rate)
             validation_parts.append(pd.Series(inner_val_pred, index=inner_val.index))
         validation_score = pd.concat(validation_parts).sort_index()
 
@@ -267,8 +285,8 @@ def main() -> None:
             if best_train is None or score["pq"] > best_train["pq"]:
                 best_tau, best_train = tau, score
 
-        weights = train["file"].map(lambda fn: len(gt.get(fn, []))).astype(float)
-        (train_pred, test_pred), model = (fit_two_head_ensemble if args.two_head else fit_seed_ensemble)(train, features, weights, args.n_estimators, [train, test])
+        weights = row_weights(train, gt, args.weight_mode)
+        (train_pred, test_pred), model = (fit_two_head_ensemble if args.two_head else fit_seed_ensemble)(train, features, weights, args.n_estimators, [train, test], args.seed_count, args.num_leaves, args.min_child_samples, args.learning_rate)
         train_score = pd.Series(train_pred, index=train.index)
         test_score = pd.Series(test_pred, index=test.index)
         crossfit_scores.append(pd.DataFrame({"row_index": test.index, "score": test_score.values}))
