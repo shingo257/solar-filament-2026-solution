@@ -5512,3 +5512,60 @@ testset のラベル付き公開は未実施 — 引き続き待ち。
 `eval_learned_selection.py` を `analysis/cf_*.py` としてリポジトリに収録。
 データセットキャッシュ (8,737 クラスタ) は `C:/work/solar_counterfactual/` に
 残るが、v140 oof cache から再生成可能。
+
+
+## 2026-11-29 — スコア改善キャンペーン S1: 確率マップ U-Net 学習と固定閾値診断
+
+**実行**: `analysis/s1_probmap_runner.py` を Colab L4 (`s1probmap`) で実行し、
+fold0/fold2 について ConvNeXt-T encoder + U-Net (fg/spine 2ch、winner `train_unet.py` 準拠)
+を各 24,000 step 学習した。学習は両 fold とも完了し、D4 8 view ごとの
+2048x2048 推論 cache を作成した。bootstrap 全体 3.073 h、実測消費 7.12 units、
+実行後残高 196.83 units。artifact:
+
+- tar bytes 1,649,930,240 / sha256 `3d50acc5079d34824bc3d32eacbbf47ebd962bfa60c8a4bbafef21406954e548`
+- fold0 EMA sha256 `77cf68eb9a6ea0eb8d996ed79c19004b9322f261389eda9673802102ea99c822`
+- fold2 EMA sha256 `85dab490d321634901bda12e7d032c392a845b44e51116335803cc783da4a446`
+- 展開先: `G:/マイドライブ/solar_filament_v30/artifacts/s1_probmap/extracted/s1_output`
+
+**固定閾値 PQ (既定 min_area=20)**: fold0 best 0.3946 @ p=0.5、
+fold2 best 0.3867 @ p=0.7。キャンペーン文面の lower gate 0.42 を
+この既定設定では下回る。ただし SQ/RQ 分解では SQ は 0.683-0.685 と健全で、
+低下の主因は形状ではなく recognition (FP 過多) であった。
+
+| fold | p | PQ | SQ | RQ | TP | FP | FN |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0.5 | 0.3946 | 0.6830 | 0.5777 | 2041 | 2276 | 708 |
+| 2 | 0.7 | 0.3867 | 0.6852 | 0.5644 | 2024 | 2363 | 761 |
+
+**面積フィルタ感度**: min_area を大きくすると単調に改善し、
+p=0.5/min_area=400 で fold0 0.4277・fold2 0.4217、p=0.7/min_area=400 でも
+fold0 0.4216・fold2 0.4241。ただし学習 GT の 9.45% は area<400 なので、
+これは最終運用ではなく「小さい FP が多い」ことの診断証拠として扱う。
+min_area=400 は post-hoc な評価 fold 上の掃引値であり、honest な閾値選択ではない。
+
+**誤差構造 (p=0.5, min_area=20)**: hit した GT の fragmentation は 1.5-1.8%、
+hit した prediction の merging は 0.3% と小さい。つまり固定閾値 connected components の
+主問題は touching filament の merge/split ではなく、追加成分の多さと boundary near-miss。
+fold0 では GT best-IoU が >0.5: 2041、0.3-0.5: 393、0.1-0.3: 138、<=0.1: 177。
+prediction best-IoU は >0.5: 2041、0.3-0.5: 398、0.1-0.3: 287、<=0.1: 1591。
+fold2 も同傾向。FP の中央面積は 532-573 px と小さいが微小ノイズではない。
+
+**oracle/ceiling**: 同じ p=0.5 成分集合から FP を全部取り除けた場合の
+no-FP upper bound は fold0 0.5820・fold2 0.5785。成分木による段階候補を
+追加する前でも、選択問題としての headroom は大きい。一方、GT soft target 自体を
+connected components にした理想 semantic ceiling は mean>=0.5 で fold0 0.7830・fold2 0.7810
+(SQ 0.885-0.889)。したがって確率マップ学習の理想上限は高いが、現行の fixed-threshold
+全成分提出は selection 層がないために大きく損なわれている。
+
+**判定**: 学習・前処理の即時やり直しはしない。根拠は (1) 学習設定が winner の
+`prep_cache.py`/`train_unet.py` と一致、(2) D4 cache は mean 再構成誤差 <=0.00344、
+view-vs-fused Dice がおおむね 0.95 前後で inverse transform の破綻なし、(3) SQ が
+winner 最終 redraw 後の mean IoU 0.691 に近い、(4) 主損失は S2/S3 が扱う selection/recognition。
+キャンペーン文面の 0.42 gate は min_area=400 付近でかろうじて達するが、
+既定 min_area=20 では未達なので「無条件 pass」ではなく、S2 の tree-node oracle で
+プール品質を検証する条件付き継続とする。
+
+**評価器修正**: `analysis/eval_private_testset.py` の compressed-RLE IoU 行列は
+行/列が逆で FP/FN 表示が入れ替わっていた。PQ 自体は FP+FN の対称性で不変だが、
+診断値は誤るため `.T` を追加し、`tests/test_eval_private_testset.py` で固定した
+(commit `d5a6a6c8`)。
