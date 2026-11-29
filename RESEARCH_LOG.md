@@ -5620,3 +5620,31 @@ coverage gap は threshold 設定ではなく、微弱フィラメントに対�
 **検証**: `tests/test_rle_sparse.py` (sparse crop RLE が dense official codec/pycocotoolsと一致)、
 `tests/test_s2_tree_oracle.py` (record ごと 0.5 以下を zero 化して平均する target 規約、
 nested candidate の tau 動作)、既存 `tests/test_component_tree.py` を含め 15 tests pass。
+
+## 2026-11-29 — キャンペーン S3 第一段: tree-node scorer が consensus baseline を上回る
+
+**データセット**: `analysis/s3_build_tree_dataset.py` が canonical S2 pool 98,640 nodes から
+85 列の行を構築した。特徴は tree 内在 (level/area/aspect/extent/mass/persistence/depth/children)、
+D4 8-view foreground/spine 統計、v140 honest detector (prod/yolo26/sptal) との IoU/coverage/confidence、
+局所 intensity contrast。target は勝者式 (record ごと best IoU>0.5 のみ残して平均)。
+構築は CPU 8 worker で 480 秒。detector cache key は `.jpeg` 付きなので stem 両方を解決する。
+sanity: detector 非零 overlap 90.4%、全数値 finite、単変量相関は mean_p 0.394・detector max IoU 0.512・
+view-min foreground 0.470。
+
+**cross-fit scorer**: `analysis/s3_eval_tree_scorer.py`。Guillaume 準拠に近い
+LightGBM regression (3 seeds、num_leaves=15、min_data=60、300 rounds、record 数で sample weight)
+を fold0/fold2 相互 cross-fit し、厳密 tree-DP で選択した。held-out score-target 相関は
+fold0 Pearson/Spearman 0.684/0.685、fold2 0.713/0.705 — S3 gate の 0.6+ を両 foldで通過。
+
+| test fold | tau | OOF PQ | SQ | RQ | TP | FP | FN |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0.25 | **0.4623** | 0.6872 | 0.6727 | 1835 | 874 | 912 |
+| 2 | 0.25 | **0.4609** | 0.6901 | 0.6679 | 1816 | 839 | 967 |
+
+比較: 既存 detector consensus baseline は約 0.448、fixed-threshold S1 は 0.39-0.43、
+S2 oracle は約 0.59。したがって learned tree-node scorer は baseline を +0.013 改善し、
+キャンペーンで初めて「特徴基盤を作れば選択学習が効く」ことを実証した。一方で train fold
+in-sample で選んだ tau=0.35 は 0.453-0.459 に悪化したため、現時点の採用値は固定 tau=0.25。
+今後は inner cross-fit による honest tau 選択が必要。目標 0.48 との差は約 0.018。
+主な不足は RQ (0.67 vs oracle 0.84) であり、SQ は 0.69 と既に winner final mean IoU 0.691 に近い。
+つまり次の bottleneck は boundary よりも candidate ranking/FP 抑制である。

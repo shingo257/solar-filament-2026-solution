@@ -54,3 +54,6 @@ Colab L4 で fold0/fold2 の 2-head U-Net を学習し、D4 8 view cache を保�
 canonical pool は levels 0.05-0.90 step0.05・merge_ratio=1.0 の dense component tree (`analysis/s2_tree_builder.py`)。471 画像・98,640 nodes。勝者式 target (record ごと best IoU>0.5 のみ残して平均) と厳密 tree-DPで測った oracle は、tau=0.30 で fold0 0.5897 / fold2 0.5910、固定 tau=0.25 でも 0.5883/0.5896。detector pool oracle 0.586 を両 fold で上回り、S2 gate は pass。GT coverage は 84.06/84.08%。詳細は `analysis/s2_tree_oracle.json` と `RESEARCH_LOG.md` 2026-11-29 S2 項。
 
 次は S3: tree node 98,640 件 + 必要に応じて detector candidate について、view 横断確率・detector 一致・tree 内在特徴を持つ cross-fit scorer を作る。S3 の比較 baseline は consensus rule 約0.448、oracle は約0.59。
+
+### S3 第一段結果: correlation gate PASS / score gate 継続
+98,640 tree nodes に D4 view・v140 detector・tree 内在・intensity 特徴を付与し、LightGBM cross-fit + 厳密 tree-DP を評価した。held-out score-target 相関は fold0 0.684 / fold2 0.713 で gate 0.6+ を通過。固定 tau=0.25 の OOF PQ は fold0 0.4623 / fold2 0.4609 で、consensus baseline 約0.448 を +0.013 上回るが、S4 目標 0.48 には未達。次は honest tau 選択、shape/competition 特徴強化、detector candidate との union pool/厳密 MWIS を検討する。
