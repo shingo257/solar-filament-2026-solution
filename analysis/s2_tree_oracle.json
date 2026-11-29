@@ -1,0 +1,290 @@
+{
+  "elapsed_sec": 12.177860736846924,
+  "target": "mean over records of best IoU, zero when <=0.5",
+  "results": {
+    "fold0": {
+      "fold": 0,
+      "images": 236,
+      "nodes": 48029,
+      "nodes_per_image_mean": 203.51271186440678,
+      "positive_nodes": 25453,
+      "positive_rate": 0.5299506548127173,
+      "utility_mean": 0.3199715716855728,
+      "raw_mean_best_utility_mean": 0.3757595583665852,
+      "gt_oracle_hit_rate": 0.8405533309064434,
+      "gt_best_iou_mean": 0.6404785042175504,
+      "gt_best_bins": {
+        "gt0.5": 2309,
+        "0.3-0.5": 267,
+        "0.1-0.3": 83,
+        "le0.1": 88
+      },
+      "tree_dp_oracle_by_tau": {
+        "0.0": {
+          "pq": 0.5816035815271994,
+          "sq": 0.6990966801617475,
+          "rq": 0.8319358366751731,
+          "tp": 2282,
+          "fp": 455,
+          "fn": 467,
+          "denominator": 2743.0,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1615
+        },
+        "0.1": {
+          "pq": 0.5819201476889002,
+          "sq": 0.6990946910118844,
+          "rq": 0.8323910268101404,
+          "tp": 2282,
+          "fp": 452,
+          "fn": 467,
+          "denominator": 2741.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1614
+        },
+        "0.2": {
+          "pq": 0.5844147006848113,
+          "sq": 0.7004705169641037,
+          "rq": 0.8343173431734318,
+          "tp": 2261,
+          "fp": 410,
+          "fn": 488,
+          "denominator": 2710.0,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1593
+        },
+        "0.25": {
+          "pq": 0.588291553185287,
+          "sq": 0.7011073010598061,
+          "rq": 0.8390891840607211,
+          "tp": 2211,
+          "fp": 310,
+          "fn": 538,
+          "denominator": 2635.0,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1543
+        },
+        "0.3": {
+          "pq": 0.5896706804717338,
+          "sq": 0.7015709770449745,
+          "rq": 0.8405003909304144,
+          "tp": 2150,
+          "fp": 217,
+          "fn": 599,
+          "denominator": 2558.0,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1482
+        },
+        "0.35": {
+          "pq": 0.5885460556442993,
+          "sq": 0.7028769900780472,
+          "rq": 0.8373386295928501,
+          "tp": 2108,
+          "fp": 178,
+          "fn": 641,
+          "denominator": 2517.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1443
+        },
+        "0.4": {
+          "pq": 0.5831529312142909,
+          "sq": 0.7040892551554112,
+          "rq": 0.8282372255284219,
+          "tp": 2018,
+          "fp": 106,
+          "fn": 731,
+          "denominator": 2436.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1371
+        },
+        "0.5": {
+          "pq": 0.5654752223576803,
+          "sq": 0.7061536756680419,
+          "rq": 0.8007820986313274,
+          "tp": 1843,
+          "fp": 11,
+          "fn": 906,
+          "denominator": 2301.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1276
+        }
+      },
+      "best_tree_dp_oracle": {
+        "pq": 0.5896706804717338,
+        "sq": 0.7015709770449745,
+        "rq": 0.8405003909304144,
+        "tp": 2150,
+        "fp": 217,
+        "fn": 599,
+        "denominator": 2558.0,
+        "iou_threshold": 0.5,
+        "metric_version": "official-v1-2026-08-15",
+        "prediction_instances": 1482,
+        "tau": 0.3
+      },
+      "greedy_oracle_tau025": {
+        "pq": 0.588291553185287,
+        "sq": 0.7011073010598061,
+        "rq": 0.8390891840607211,
+        "tp": 2211,
+        "fp": 310,
+        "fn": 538,
+        "denominator": 2635.0,
+        "iou_threshold": 0.5,
+        "metric_version": "official-v1-2026-08-15",
+        "prediction_instances": 1543,
+        "tau": 0.25
+      }
+    },
+    "fold2": {
+      "fold": 2,
+      "images": 235,
+      "nodes": 50611,
+      "nodes_per_image_mean": 215.36595744680852,
+      "positive_nodes": 25433,
+      "positive_rate": 0.5025192151903737,
+      "utility_mean": 0.3046435253910583,
+      "raw_mean_best_utility_mean": 0.3594510921481771,
+      "gt_oracle_hit_rate": 0.8408192597915918,
+      "gt_best_iou_mean": 0.6425505558545072,
+      "gt_best_bins": {
+        "gt0.5": 2340,
+        "0.3-0.5": 276,
+        "0.1-0.3": 76,
+        "le0.1": 91
+      },
+      "tree_dp_oracle_by_tau": {
+        "0.0": {
+          "pq": 0.5825413921465341,
+          "sq": 0.7000827240826752,
+          "rq": 0.832103653050207,
+          "tp": 2312,
+          "fp": 460,
+          "fn": 473,
+          "denominator": 2778.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1631
+        },
+        "0.1": {
+          "pq": 0.5828366731090936,
+          "sq": 0.7000594468961735,
+          "rq": 0.8325531148721642,
+          "tp": 2312,
+          "fp": 457,
+          "fn": 473,
+          "denominator": 2777.0,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1630
+        },
+        "0.2": {
+          "pq": 0.5852089537996391,
+          "sq": 0.7012043613451847,
+          "rq": 0.8345768880800728,
+          "tp": 2293,
+          "fp": 417,
+          "fn": 492,
+          "denominator": 2747.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1610
+        },
+        "0.25": {
+          "pq": 0.5895514285019254,
+          "sq": 0.702054195506879,
+          "rq": 0.8397520195378546,
+          "tp": 2235,
+          "fp": 303,
+          "fn": 550,
+          "denominator": 2661.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1552
+        },
+        "0.3": {
+          "pq": 0.5910463551286849,
+          "sq": 0.7025645353416443,
+          "rq": 0.8412698412698413,
+          "tp": 2173,
+          "fp": 208,
+          "fn": 612,
+          "denominator": 2583.0,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1490
+        },
+        "0.35": {
+          "pq": 0.5896158739059888,
+          "sq": 0.7042479099397453,
+          "rq": 0.8372277227722772,
+          "tp": 2114,
+          "fp": 151,
+          "fn": 671,
+          "denominator": 2525.0,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1433
+        },
+        "0.4": {
+          "pq": 0.5854387204565396,
+          "sq": 0.7057677470275922,
+          "rq": 0.8295061979272506,
+          "tp": 2041,
+          "fp": 95,
+          "fn": 744,
+          "denominator": 2460.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1377
+        },
+        "0.5": {
+          "pq": 0.5702983916520038,
+          "sq": 0.7074473177628186,
+          "rq": 0.8061354921175969,
+          "tp": 1892,
+          "fp": 17,
+          "fn": 893,
+          "denominator": 2347.0,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15",
+          "prediction_instances": 1299
+        }
+      },
+      "best_tree_dp_oracle": {
+        "pq": 0.5910463551286849,
+        "sq": 0.7025645353416443,
+        "rq": 0.8412698412698413,
+        "tp": 2173,
+        "fp": 208,
+        "fn": 612,
+        "denominator": 2583.0,
+        "iou_threshold": 0.5,
+        "metric_version": "official-v1-2026-08-15",
+        "prediction_instances": 1490,
+        "tau": 0.3
+      },
+      "greedy_oracle_tau025": {
+        "pq": 0.5895514285019254,
+        "sq": 0.702054195506879,
+        "rq": 0.8397520195378546,
+        "tp": 2235,
+        "fp": 303,
+        "fn": 550,
+        "denominator": 2661.5,
+        "iou_threshold": 0.5,
+        "metric_version": "official-v1-2026-08-15",
+        "prediction_instances": 1552,
+        "tau": 0.25
+      }
+    }
+  }
+}

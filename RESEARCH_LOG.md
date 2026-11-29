@@ -5569,3 +5569,54 @@ winner 最終 redraw 後の mean IoU 0.691 に近い、(4) 主損失は S2/S3 �
 行/列が逆で FP/FN 表示が入れ替わっていた。PQ 自体は FP+FN の対称性で不変だが、
 診断値は誤るため `.T` を追加し、`tests/test_eval_private_testset.py` で固定した
 (commit `d5a6a6c8`)。
+
+## 2026-11-29 — キャンペーン S2: 確率マップ成分木の oracle ゲート通過
+
+**実装**: `analysis/s2_tree_builder.py` が S1 の view cache から CPU-only で
+superlevel component tree を構築し、ノードごとに crop-mask 由来の compressed RLE と
+内在特徴 (area/log_area/bbox/aspect/extent/centroid/mean_p/peak/mass/persistence/
+subtree/descendant/children) を gzip pickle shard として保存する。2048x2048 dense mask を
+ノードごとに複製しないため、`solar_filament/pipeline/rle.py` に crop→full-canvas の
+sparse RLE encoder (`crop_rle_counts`, `encode_crop_mask`) を追加した。
+`analysis/s2_tree_oracle.py` は勝者 scorer と同じ target 規約
+(record ごとに best IoU>0.5 のみ残し、その record 平均) で oracle utility を計算し、
+厳密 tree-DP (`sum(target-tau)`) で antichain を選択する。
+
+**初期構成の不合格からの修正**: まず levels 0.10-0.80・merge_ratio=0.98・
+raw mean best-IoU target で測ると oracle PQ は fold0 0.5615 / fold2 0.5651 に留まり、
+detector-pool oracle 0.586 を下回った。分解すると、(1) merge_ratio=0.98 が
+近重複ノードを oracle 候補から落とし、(2) 0.05/0.85/0.90 レベルの欠如が小さな
+形状差を消し、(3) raw mean target は record ごとの hit/miss コストを表さず、
+(4) tau=0 の oracle は official PQ の record 単位 FP コストを無視して弱い候補まで
+選びすぎる、ことが分かった。したがって canonical pool を levels 0.05-0.90 step0.05、
+merge_ratio=1.0 (重複保持) に変更し、target を勝者式に修正した。
+
+**canonical S2 pool**: `C:/work/solar_counterfactual/s2_probmap_tree_dense/`。
+471 画像・98,640 nodes・fold0 48,029 / fold2 50,611 nodes。構築は CPU 4 worker で
+約 213 秒。GT coverage (いずれかのノードが IoU>0.5) は fold0 84.06% / fold2 84.08% で、
+detector pool の 84.6-85.0% とほぼ同水準。best node IoU mean は 0.6405/0.6426。
+
+| fold | tau | oracle PQ | SQ | RQ | TP | FP | FN | predictions |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0.25 | 0.5883 | 0.7011 | 0.8391 | 2211 | 310 | 538 | 1543 |
+| 0 | **0.30** | **0.5897** | 0.7016 | 0.8405 | 2150 | 217 | 599 | 1482 |
+| 2 | 0.25 | 0.5896 | 0.7021 | 0.8398 | 2235 | 303 | 550 | 1552 |
+| 2 | **0.30** | **0.5910** | 0.7026 | 0.8413 | 2173 | 208 | 612 | 1490 |
+
+**S2 ゲート判定: PASS (狭いが両 fold で detector-pool oracle 0.586 を上回る)**。
+固定 tau=0.25 でも 0.5883/0.5896、best tau=0.30 でも 0.5897/0.5910 であり、
+単一の運良い tau ではない。tau=0 の utility-positive-only oracle でも 0.5816/0.5825 と
+detector pool に近い。なおこの値はあくまでラベルを使った pool ceiling であり、
+deployable score ではない。S3 の課題はこの天井を特徴ベースの cross-fit で回収すること。
+
+**miss 構造**: coverage から漏れる GT は fold0 88 / fold2 91 rows で、その多くは
+zero-overlap (81/84)。これらの GT 内 foreground max は中央値 0.008-0.010、p90 でも
+0.028-0.039 にすぎず、0.05 より低い threshold を足してもほぼ回収できない。
+spine channel はやや高い (max 中央値 0.051-0.063) が単独では弱い。したがって残りの
+coverage gap は threshold 設定ではなく、微弱フィラメントに対する semantic map の
+感度限界である。S3 では無理に recall を追うより、既に 84% ある coverage の選択精度を
+上げる方が期待値は大きい。
+
+**検証**: `tests/test_rle_sparse.py` (sparse crop RLE が dense official codec/pycocotoolsと一致)、
+`tests/test_s2_tree_oracle.py` (record ごと 0.5 以下を zero 化して平均する target 規約、
+nested candidate の tau 動作)、既存 `tests/test_component_tree.py` を含め 15 tests pass。

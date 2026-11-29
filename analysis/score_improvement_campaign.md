@@ -44,3 +44,13 @@
 - S2 で oracle が低い → プール問題、マップ品質に戻る
 - S3 で相関が伸びない → 証拠特徴の設計を Guillaume の 129 次元と突合(src/scorer/selector.py が正確な仕様書)
 - 全段成功しても private 相当で伸びない → アノテータ不一致ノイズの天井(0.34-0.76 の広い不確実性)を再検討
+
+## 実行状況 (2026-11-29)
+
+### S1 結果
+Colab L4 で fold0/fold2 の 2-head U-Net を学習し、D4 8 view cache を保存した。固定閾値の既定設定 (min_area=20) では gate 0.42 に届かなかったが、SQ 0.683-0.685 と error decomposition は健全で、主損失は shape ではなく recognition/selection。post-hoc な min_area=400 掃引では 0.42 台に達するため、学習やり直しではなく S2 へ進む条件付き継続とした。詳細は `RESEARCH_LOG.md` 2026-11-29 S1 項。
+
+### S2 結果: PASS
+canonical pool は levels 0.05-0.90 step0.05・merge_ratio=1.0 の dense component tree (`analysis/s2_tree_builder.py`)。471 画像・98,640 nodes。勝者式 target (record ごと best IoU>0.5 のみ残して平均) と厳密 tree-DPで測った oracle は、tau=0.30 で fold0 0.5897 / fold2 0.5910、固定 tau=0.25 でも 0.5883/0.5896。detector pool oracle 0.586 を両 fold で上回り、S2 gate は pass。GT coverage は 84.06/84.08%。詳細は `analysis/s2_tree_oracle.json` と `RESEARCH_LOG.md` 2026-11-29 S2 項。
+
+次は S3: tree node 98,640 件 + 必要に応じて detector candidate について、view 横断確率・detector 一致・tree 内在特徴を持つ cross-fit scorer を作る。S3 の比較 baseline は consensus rule 約0.448、oracle は約0.59。
