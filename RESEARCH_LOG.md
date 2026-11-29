@@ -5656,3 +5656,40 @@ detector evidence を落とすと相関が 0.616/0.655、PQ が 0.4433/0.4402 �
 view evidence を落としても相関は 0.683/0.711、PQ は 0.4580/0.4615 とほぼ維持されるため、現行の
 view 集約特徴は mean probability/detector evidence に対する追加情報が小さい。次の特徴改善は
 単純な view mean ではなく、winner のような競合・形状モーメント・view 間 mask stability 相当を狙うべきである。
+
+## 2026-11-29 — S3/S4 第二段: shell 特徴は微増、two-head は非一貫、boundary redraw は饱和
+
+**S3 v2 scorer の確定値**: v2 feature dataset (`s3_tree_dataset_v2.pkl`, 139 列) に対する
+cross-fit LightGBM + 厳密 tree-DP は fold0 PQ 0.4600 / fold2 0.4624 (fixed tau=0.25)。
+held-out score-target correlation は 0.690/0.716。tree oracle 約0.59 との差はほぼ RQ
+(0.67 vs 0.84) であり、SQ は 0.69 で winner redraw 後の水準に近い。
+
+**two-head scoring (negative-ish)**: existence classifier × positive-IoU regressor を実装し、
+同じ inner cross-fit tau 選択で評価した。fold0 は train-tuned tau=0.30で 0.4642 まで改善したが、
+fold2 は 0.4602 に低下し、平均では baseline の約0.4612 から 0.4622 止まり。correlation は
+0.692/0.717 と微増する一方で、fold 間で効果の符号が不安定なため現時点では採用しない。
+成果物: `C:/work/solar_counterfactual/s3_twohead_results.json`。
+
+**parent/child shell mass 特徴 (small positive)**: component tree の nested 性質から、
+parent/child に移ったとき追加・除去される shell 領域の foreground probability mass を
+mask decode なしで厳密に計算する特徴 (`parent_shell_*`, `childmax_shell_*`, `children_shell_*`) を
+evaluator 側で追加した。単変量相関は parent shell contrast 0.294、child shell contrast 0.268。
+149 features での cross-fit は correlation 0.691/0.716、PQ 0.4622/0.4624。
+positive-only correlation は 0.411/0.440。fold0 で +0.002 程度の微増だが、支配的な bottleneck は
+依然として正しい node scale の識別である。成果物: `C:/work/solar_counterfactual/s3_shell_results.json`。
+
+**S4 redraw full/grid evaluation**: learned S3 selection に winner 式 boundary redraw
+(半径2、area blend 0.5、dy=-0.25) を適用すると、v2 baseline で fold0 0.4627 / fold2 0.4657
+(raw 0.4600/0.4624)。SQ は 0.690/0.693 へ改善する一方、TP 増加は 3-5 件だけで、
+PQ 改善の大部分は IoU 上昇であり near-miss FP の救出はほとんどない。
+radius 2/4/6、area weight 0.5/1.0、band 内面積と connected-component 面積の比較 grid では、
+fold0 は band/r2/w0.5 が 0.4638 で最良、fold2 は band/r2/w0.5 0.4646 と comp/r4/w1.0 0.4647 が同程度。
+半径拡大や component-area 解釈は追加改善しなかった。成果物:
+`analysis/s4_redraw_results.json`、`analysis/s4_redraw_grid_results.json`。
+
+**結論**: boundary redraw は +0.002-0.003 の確実な improvement だが既に饱和している。
+0.48 に必要な残り約0.015 は candidate recognition/scale ranking から取る必要がある。
+特に positive-only correlation が 0.41-0.44 に留まるため、同じ物体の nested node のうち
+どの scale が正しいかを識別する独立 evidence が次の主戦場である。
+
+**view-component stability 特徴 (mixed, small net positive)**: 各 D4 view の fg>0.5 connected component と候補 mask の IoU/coverage/area-ratio、および view ごとの ring probability を抽出した (`analysis/s3_augment_view_components.py`, 98,640 rows, 642 s)。目的は view mean ではなく「各 augmentation で同じ物体インスタンスが出るか」を測る winner 型 evidence。単変量では `vc_iou_min` が正、`vc_iou_std/drop` が負に相関し、期待どおりの方向性を持つ。188 features の cross-fit は correlation 0.691/0.718、positive-only 0.412/0.443。PQ は fold0 0.4651 に改善したが fold2 は 0.4606-0.4611 に低下し、fold 間で不安定。既定 redraw 適用では fold0 0.4674 / fold2 0.4633 (mean 0.4654) で、現行 best だが 0.48 には約0.015 不足する。view instability は有効な一方、同じ S1 model の D4 view だけでは独立 evidence として不足である。

@@ -55,5 +55,7 @@ canonical pool は levels 0.05-0.90 step0.05・merge_ratio=1.0 の dense compone
 
 次は S3: tree node 98,640 件 + 必要に応じて detector candidate について、view 横断確率・detector 一致・tree 内在特徴を持つ cross-fit scorer を作る。S3 の比較 baseline は consensus rule 約0.448、oracle は約0.59。
 
-### S3 第一段結果: correlation gate PASS / score gate 継続
-98,640 tree nodes に D4 view・v140 detector・tree 内在・intensity 特徴を付与し、LightGBM cross-fit + 厳密 tree-DP を評価した。held-out score-target 相関は fold0 0.684 / fold2 0.713 で gate 0.6+ を通過。固定 tau=0.25 の OOF PQ は fold0 0.4623 / fold2 0.4609 で、consensus baseline 約0.448 を +0.013 上回るが、S4 目標 0.48 には未達。次は honest tau 選択、shape/competition 特徴強化、detector candidate との union pool/厳密 MWIS を検討する。
+### S3/S4 第二段結果: redraw 済み 0.465 まで改善、残差は scale/recognition
+98,640 tree nodes に D4 view・v140 detector・tree 内在・intensity 特徴を付与し、LightGBM cross-fit + 厳密 tree-DP を評価した。v2 scorer は held-out score-target 相関 fold0 0.690 / fold2 0.716、fixed tau=0.25 の raw OOF PQ は fold0 0.4600 / fold2 0.4624。parent/child shell mass 特徴で fold0 は 0.4622 まで微増したが、fold2 は横ばいだった。two-head scoring は fold0 改善・fold2 悪化で採用保留。
+
+winner 式 boundary redraw は raw から安定的に改善し、v2 baseline で fold0 0.4627 / fold2 0.4657。ただし TP 増加は 3-5 件だけで、SQ 改善が主効果だった。radius/component-area grid でも半径2の既定 redraw を大きく上回らず、boundary 後処理は饱和した。残りの 0.48 との差約0.015 は、正しい nested scale と false-positive 抑制を識別する evidence が必要である。per-view connected-component stability 特徴は fold0 を改善するが fold2 で不安定で、既定 redraw 適用の現行 best は fold0 0.4674 / fold2 0.4633 (mean 0.4654)。0.48 との残差は約0.015。次の主対象は独立 U-Net evidence で、現在 Colab T4 で ResNet34/ConvNeXt-long の evidence model を学習中。

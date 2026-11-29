@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import gzip
+import hashlib
 import json
 import pickle
 import re
@@ -25,7 +26,8 @@ from solar_filament.pipeline.component_tree import select_antichain_forest
 
 DEFAULT_DATASET = Path("C:/work/solar_counterfactual/s3_tree_dataset.pkl")
 DEFAULT_TREE = Path("C:/work/solar_counterfactual/s2_probmap_tree_dense")
-EXCLUDE = {"fold", "file", "node_index", "target", "raw_mean_target"}
+EXCLUDE = {"fold", "file", "node_index", "target", "raw_mean_target", "_fit_target"}
+FIT_TARGET = "_fit_target"
 
 
 def load_shard(path: Path):
@@ -70,6 +72,118 @@ def evaluate_selection(pack, scores, tau, fold_gt):
     return official_score(dp_predictions(pack, scores, tau), fold_gt)
 
 
+def fit_seed_ensemble(train: pd.DataFrame, features: list[str], weights: pd.Series, n_estimators: int, predict_parts: list[pd.DataFrame]):
+    """Fit the reference-style three-seed LightGBM ensemble."""
+    predictions = [np.zeros(len(part), dtype=np.float64) for part in predict_parts]
+    first_model = None
+    for seed in (3407, 3408, 3409):
+        model = lgb.LGBMRegressor(
+            n_estimators=n_estimators, learning_rate=0.05, num_leaves=15,
+            min_child_samples=60, subsample=0.8, colsample_bytree=0.8,
+            subsample_freq=1, reg_lambda=1.0, random_state=seed, n_jobs=8,
+        )
+        model.fit(train[features], train[FIT_TARGET], sample_weight=weights)
+        if first_model is None:
+            first_model = model
+        for out, part in zip(predictions, predict_parts):
+            out += model.predict(part[features])
+    for out in predictions:
+        out /= 3.0
+    return predictions, first_model
+
+
+def fit_two_head_ensemble(train: pd.DataFrame, features: list[str], weights: pd.Series, n_estimators: int, predict_parts: list[pd.DataFrame]):
+    """Existence classifier x positive-IoU regressor, averaged over three seeds."""
+    predictions = [np.zeros(len(part), dtype=np.float64) for part in predict_parts]
+    positive = train[FIT_TARGET] > 0
+    first_model = None
+    for seed in (3407, 3408, 3409):
+        clf = lgb.LGBMClassifier(
+            n_estimators=n_estimators, learning_rate=0.05, num_leaves=15,
+            min_child_samples=60, subsample=0.8, colsample_bytree=0.8,
+            subsample_freq=1, reg_lambda=1.0, random_state=seed, n_jobs=8,
+        )
+        clf.fit(train[features], positive.astype(int), sample_weight=weights)
+        reg = lgb.LGBMRegressor(
+            n_estimators=n_estimators, learning_rate=0.05, num_leaves=15,
+            min_child_samples=60, subsample=0.8, colsample_bytree=0.8,
+            subsample_freq=1, reg_lambda=1.0, random_state=seed, n_jobs=8,
+        )
+        reg.fit(train.loc[positive, features], train.loc[positive, FIT_TARGET], sample_weight=weights.loc[positive])
+        if first_model is None:
+            first_model = clf
+        for out, part in zip(predictions, predict_parts):
+            out += clf.predict_proba(part[features])[:, 1] * np.maximum(reg.predict(part[features]), 0.0)
+    for out in predictions:
+        out /= 3.0
+    return predictions, first_model
+
+
+def add_tree_shell_features(df: pd.DataFrame, tree_root: Path) -> None:
+    """Add exact probability-mass statistics of parent/child shell regions.
+
+    Tree nodes store mass (the sum of foreground probability) and area.  Because
+    nodes are nested, the mean support of the shell gained by moving to the
+    parent -- or removed by moving to a child -- is available exactly without
+    decoding any masks.  These features directly describe the local scale choice
+    that tree-DP has to make.
+    """
+    row_lookup = {(int(r.fold), r.file, int(r.node_index)): r.Index for r in df.itertuples()}
+    cols = [
+        "parent_shell_mean", "parent_shell_contrast", "parent_shell_area_frac",
+        "childmax_shell_mean", "childmax_shell_contrast", "childmax_shell_area_frac",
+        "children_shell_mean", "children_shell_contrast", "children_area_frac",
+        "parent_child_shell_delta",
+    ]
+    for col in cols:
+        df[col] = np.nan
+    for fold in (0, 2):
+        for path in sorted((tree_root / f"fold{fold}").glob("*.pkl.gz")):
+            payload = load_shard(path)
+            stem = payload["file"]
+            nodes = payload["nodes"]
+            area = np.asarray([n["area"] for n in nodes], dtype=np.float64)
+            mass = np.asarray([n["mass"] for n in nodes], dtype=np.float64)
+            mean_p = np.asarray([n["mean_p"] for n in nodes], dtype=np.float64)
+            for pos, node in enumerate(nodes):
+                key = (fold, stem, int(node["index"]))
+                row_index = row_lookup.get(key)
+                if row_index is None:
+                    continue
+                parent = int(node["parent"])
+                childmax_shell_mean = np.nan
+                if parent >= 0:
+                    shell_area = area[parent] - area[pos]
+                    if shell_area > 1:
+                        shell_mean = (mass[parent] - mass[pos]) / shell_area
+                        df.at[row_index, "parent_shell_mean"] = shell_mean
+                        df.at[row_index, "parent_shell_contrast"] = mean_p[pos] - shell_mean
+                        df.at[row_index, "parent_shell_area_frac"] = shell_area / max(area[parent], 1.0)
+                children = [int(c) for c in node["children"]]
+                if children:
+                    child = max(children, key=lambda c: area[c])
+                    shell_area = area[pos] - area[child]
+                    if shell_area > 1:
+                        childmax_shell_mean = (mass[pos] - mass[child]) / shell_area
+                        df.at[row_index, "childmax_shell_mean"] = childmax_shell_mean
+                        df.at[row_index, "childmax_shell_contrast"] = mean_p[pos] - childmax_shell_mean
+                        df.at[row_index, "childmax_shell_area_frac"] = shell_area / max(area[pos], 1.0)
+                    child_area = float(area[children].sum())
+                    child_mass = float(mass[children].sum())
+                    all_shell_area = area[pos] - child_area
+                    if all_shell_area > 1:
+                        all_shell_mean = (mass[pos] - child_mass) / all_shell_area
+                        df.at[row_index, "children_shell_mean"] = all_shell_mean
+                        df.at[row_index, "children_shell_contrast"] = mean_p[pos] - all_shell_mean
+                    df.at[row_index, "children_area_frac"] = child_area / max(area[pos], 1.0)
+                if np.isfinite(df.at[row_index, "parent_shell_mean"]) and np.isfinite(childmax_shell_mean):
+                    df.at[row_index, "parent_child_shell_delta"] = df.at[row_index, "parent_shell_mean"] - childmax_shell_mean
+
+
+def stable_half(file_name: str) -> int:
+    return hashlib.md5(file_name.encode("utf-8")).digest()[0] & 1
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
@@ -77,10 +191,43 @@ def main() -> None:
     parser.add_argument("--out", type=Path, default=Path("analysis/s3_tree_scorer_results.json"))
     parser.add_argument("--n-estimators", type=int, default=300)
     parser.add_argument("--drop-regex", type=str, default="")
+    parser.add_argument("--scores-out", type=Path, default=None)
+    parser.add_argument("--two-head", action="store_true")
+    parser.add_argument("--target-column", choices=["target", "raw_mean_target"], default="target")
+    parser.add_argument("--extra-features", type=Path, default=None)
     args = parser.parse_args()
     started = time.time()
     payload = pickle.load(open(args.dataset, "rb"))
     df = pd.DataFrame(payload["rows"])
+    df[FIT_TARGET] = df[args.target_column].astype(float)
+    if args.extra_features is not None:
+        extra = pickle.load(open(args.extra_features, "rb"))
+        before = len(df)
+        df = df.merge(extra, on=["fold", "file", "node_index"], how="left", validate="one_to_one")
+        if len(df) != before:
+            raise RuntimeError(f"extra feature merge changed row count {before}->{len(df)}")
+    add_tree_shell_features(df, args.tree_root)
+    # Explicit cross-detector and probability-map interactions.  LightGBM can
+    # represent interactions, but these compact consensus/ratio terms make the
+    # evidence easier to exploit at the modest dataset size.
+    det_iou_cols = [f"det_{d}_max_iou" for d in ("prod", "yolo26", "sptal") if f"det_{d}_max_iou" in df]
+    if len(det_iou_cols) == 3:
+        vals = df[det_iou_cols]
+        df["det_iou_mean3"] = vals.mean(axis=1)
+        df["det_iou_min3"] = vals.min(axis=1)
+        df["det_iou_std3"] = vals.std(axis=1)
+        df["det_iou_prod3"] = vals.prod(axis=1)
+    det_x_cols = [f"det_{d}_max_iou_x_conf" for d in ("prod", "yolo26", "sptal") if f"det_{d}_max_iou_x_conf" in df]
+    if len(det_x_cols) == 3:
+        vals = df[det_x_cols]
+        df["det_iouconf_mean3"] = vals.mean(axis=1)
+        df["det_iouconf_min3"] = vals.min(axis=1)
+        df["det_iouconf_max3"] = vals.max(axis=1)
+    if "fgmap_pb_mean" in df:
+        df["fgmap_inside_ring_diff"] = df["fgmap_pb_mean"] - df["fgmap_ring_mean"]
+        df["fgmap_inside_ring_ratio"] = df["fgmap_pb_mean"] / (df["fgmap_ring_mean"] + 1e-4)
+        df["spine_fg_pb_ratio"] = df["spinemap_pb_mean"] / (df["fgmap_pb_mean"] + 1e-4)
+        df["spine_fg_pb_diff"] = df["spinemap_pb_mean"] - df["fgmap_pb_mean"]
     features = [c for c in df.columns if c not in EXCLUDE]
     if args.drop_regex:
         features = [c for c in features if not re.search(args.drop_regex, c)]
@@ -91,48 +238,51 @@ def main() -> None:
     for fold in (0, 2):
         packs[fold] = prepare_pack(args.tree_root, fold, df[df.fold == fold])
         fold_gts[fold] = {stem: gt[stem] for stem in packs[fold]}
-    results = {"features": features, "rows": len(df), "folds": {}}
+    results = {"features": features, "rows": len(df), "fit_target": args.target_column, "folds": {}}
+    crossfit_scores = []
     taus = [round(x, 2) for x in np.arange(0.05, 0.46, 0.05)]
 
     for test_fold, train_fold in ((0, 2), (2, 0)):
         train = df[df.fold == train_fold].copy()
         test = df[df.fold == test_fold].copy()
-        weights = train["file"].map(lambda fn: len(gt.get(fn, []))).astype(float)
-        train_pred = np.zeros(len(train), dtype=np.float64)
-        test_pred = np.zeros(len(test), dtype=np.float64)
-        models = []
-        for seed in (3407, 3408, 3409):
-            model = lgb.LGBMRegressor(
-                n_estimators=args.n_estimators, learning_rate=0.05, num_leaves=15,
-                min_child_samples=60, subsample=0.8, colsample_bytree=0.8,
-                subsample_freq=1, reg_lambda=1.0, random_state=seed, n_jobs=8,
-            )
-            model.fit(train[features], train.target, sample_weight=weights)
-            train_pred += model.predict(train[features])
-            test_pred += model.predict(test[features])
-            models.append(model)
-        train_pred /= 3.0
-        test_pred /= 3.0
-        model = models[0]
-        train_score = pd.Series(train_pred, index=train.index)
-        test_score = pd.Series(test_pred, index=test.index)
-        pearson = float(np.corrcoef(test_score, test.target)[0, 1])
-        spearman = float(pd.Series(test_score.values).corr(pd.Series(test.target.values), method="spearman"))
+        # Inner two-way cross-fit inside the train fold.  Tau is tuned only on
+        # train-fold rows whose scores were produced by a model trained on the
+        # complementary half, avoiding the optimistic in-sample tau scan.
+        train_files = sorted(train["file"].unique())
+        validation_parts = []
+        for half in (0, 1):
+            validation_files = {fn for fn in train_files if stable_half(fn) == half}
+            inner_val = train[train.file.isin(validation_files)].copy()
+            inner_train = train[~train.file.isin(validation_files)].copy()
+            inner_weights = inner_train["file"].map(lambda fn: len(gt.get(fn, []))).astype(float)
+            (inner_val_pred,), _ = (fit_two_head_ensemble if args.two_head else fit_seed_ensemble)(inner_train, features, inner_weights, args.n_estimators, [inner_val])
+            validation_parts.append(pd.Series(inner_val_pred, index=inner_val.index))
+        validation_score = pd.concat(validation_parts).sort_index()
 
         best_tau, best_train = None, None
         train_scan = {}
         for tau in taus:
-            score = evaluate_selection(packs[train_fold], train_score, tau, fold_gts[train_fold])
+            score = evaluate_selection(packs[train_fold], validation_score, tau, fold_gts[train_fold])
             train_scan[str(tau)] = score
             if best_train is None or score["pq"] > best_train["pq"]:
                 best_tau, best_train = tau, score
+
+        weights = train["file"].map(lambda fn: len(gt.get(fn, []))).astype(float)
+        (train_pred, test_pred), model = (fit_two_head_ensemble if args.two_head else fit_seed_ensemble)(train, features, weights, args.n_estimators, [train, test])
+        train_score = pd.Series(train_pred, index=train.index)
+        test_score = pd.Series(test_pred, index=test.index)
+        crossfit_scores.append(pd.DataFrame({"row_index": test.index, "score": test_score.values}))
+        pearson = float(np.corrcoef(test_score, test.target)[0, 1])
+        spearman = float(pd.Series(test_score.values).corr(pd.Series(test.target.values), method="spearman"))
+
         test_scores = {}
         for label, tau in (("fixed025", 0.25), ("train_tuned", best_tau)):
             score = evaluate_selection(packs[test_fold], test_score, tau, fold_gts[test_fold])
             score["tau"] = float(tau)
             score["prediction_instances"] = sum(len(v) for v in dp_predictions(packs[test_fold], test_score, tau).values())
             test_scores[label] = score
-        importance = sorted(zip(features, model.feature_importances_), key=lambda x: -x[1])[:15]
+        importance_values = model.booster_.feature_importance(importance_type="gain")
+        importance = sorted(zip(features, importance_values), key=lambda x: -x[1])[:15]
         results["folds"][str(test_fold)] = {
             "train_fold": train_fold,
             "pearson": pearson,
@@ -140,6 +290,7 @@ def main() -> None:
             "best_train_tau": float(best_tau),
             "best_train_score": best_train,
             "train_tau_scan": train_scan,
+            "tau_selection": "two-way inner cross-fit within train fold",
             "test": test_scores,
             "top_importance": [[k, int(v)] for k, v in importance],
         }
@@ -149,6 +300,14 @@ def main() -> None:
                 f"SQ={score['sq']:.4f} RQ={score['rq']:.4f} corr={pearson:.3f}/{spearman:.3f}",
                 flush=True,
             )
+    if args.scores_out is not None:
+        score_df = pd.concat(crossfit_scores).sort_index()
+        score_df["fold"] = df.loc[score_df.row_index, "fold"].to_numpy()
+        score_df["file"] = df.loc[score_df.row_index, "file"].to_numpy()
+        score_df["node_index"] = df.loc[score_df.row_index, "node_index"].to_numpy()
+        score_df["target"] = df.loc[score_df.row_index, "target"].to_numpy()
+        with open(args.scores_out, "wb") as fh:
+            pickle.dump(score_df, fh, protocol=pickle.HIGHEST_PROTOCOL)
     results["elapsed_sec"] = time.time() - started
     args.out.write_text(json.dumps(results, indent=2), encoding="utf-8")
     print(f"wrote {args.out} elapsed={time.time()-started:.1f}s", flush=True)

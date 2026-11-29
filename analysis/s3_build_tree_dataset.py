@@ -93,6 +93,49 @@ def _feature_from_views(values: np.ndarray, prefix: str, out: dict) -> None:
     out[f"{prefix}_std"] = float(values.std())
 
 
+def disk_stats(gray: np.ndarray) -> tuple[float, float]:
+    """Mean/std inside the solar disk, following the reference scorer."""
+    h, w = gray.shape
+    yy, xx = np.ogrid[:h, :w]
+    disk = (yy - h // 2) ** 2 + (xx - w // 2) ** 2 < 900**2
+    values = gray[disk].astype(np.float32)
+    return float(values.mean()), float(values.std()) + 1e-6
+
+
+def component_bank(probability: np.ndarray) -> dict:
+    """Connected-component label/area banks at the reference 0.5/0.25 levels."""
+    out = {}
+    for key, threshold in (("50", 0.5), ("25", 0.25)):
+        _n, labels, stats, _centroids = cv2.connectedComponentsWithStats(
+            (probability > threshold).astype(np.uint8), connectivity=8
+        )
+        out[key] = (labels, stats[:, cv2.CC_STAT_AREA].astype(np.float32))
+    return out
+
+
+def add_map_features(feats: dict, prefix: str, prob_crop: np.ndarray, mask: np.ndarray, ring: np.ndarray, banks: dict, area: float) -> None:
+    """Reference-style evidence of a probability map inside/around one candidate."""
+    values = prob_crop[mask]
+    if values.size:
+        feats[f"{prefix}_pb_mean"] = float(values.mean())
+        feats[f"{prefix}_pb_std"] = float(values.std())
+        feats[f"{prefix}_pb_p10"] = float(np.percentile(values, 10))
+        feats[f"{prefix}_pb_frac50"] = float((values > 0.5).mean())
+        feats[f"{prefix}_pb_frac25"] = float((values > 0.25).mean())
+    ring_values = prob_crop[ring]
+    feats[f"{prefix}_ring_mean"] = float(ring_values.mean()) if ring_values.size else 0.0
+    feats[f"{prefix}_ring_max"] = float(ring_values.max()) if ring_values.size else 0.0
+    for key in ("50", "25"):
+        labels, areas = banks[key]
+        ids, counts = np.unique(labels[mask], return_counts=True)
+        keep = ids > 0
+        total = float(areas[ids[keep]].sum()) if np.any(keep) else 0.0
+        feats[f"{prefix}_comp{key}_ratio"] = float(total / area) if total else 0.0
+        if key == "50":
+            feats[f"{prefix}_comp{key}_n"] = float(np.sum(keep))
+        feats[f"{prefix}_comp{key}_cover"] = float(counts[keep].sum() / total) if total else 0.0
+
+
 def extract_image(job) -> list[dict]:
     (fold, tree_path, cache_path, det_payload, gray_path, records) = job
     payload = load_shard(Path(tree_path))
@@ -108,6 +151,10 @@ def extract_image(job) -> list[dict]:
         raise RuntimeError(f"cannot read {gray_path}")
     grayf = gray.astype(np.float32)
     image_std = float(grayf.std()) + 1e-6
+    disk_mean, disk_std = disk_stats(grayf)
+    fg_banks = component_bank(mean_map[0])
+    spine_banks = component_bank(mean_map[1])
+    ring_kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (15, 15))
 
     node_rles = [row["rle"] for row in nodes]
     target, _gt_best, raw_mean_target = score_nodes(records, nodes)
@@ -132,6 +179,15 @@ def extract_image(job) -> list[dict]:
 
     depth, siblings = tree_depths(nodes)
     n_roots = sum(1 for r in nodes if int(r["parent"]) < 0)
+    mean_p_arr = np.asarray([r["mean_p"] for r in nodes], dtype=np.float32)
+    mass_arr = np.asarray([r["mass"] for r in nodes], dtype=np.float32)
+    mean_order = np.argsort(-mean_p_arr)
+    mean_rank = np.empty(len(nodes), dtype=np.float32)
+    mean_rank[mean_order] = np.arange(len(nodes), dtype=np.float32) / max(len(nodes) - 1, 1)
+    area_order = np.argsort(-node_area)
+    area_rank = np.empty(len(nodes), dtype=np.float32)
+    area_rank[area_order] = np.arange(len(nodes), dtype=np.float32) / max(len(nodes) - 1, 1)
+    n_strong = float((mean_p_arr > 0.5).sum())
     rows = []
     for index, node in enumerate(nodes):
         x, y, bw, bh = [int(v) for v in node["bbox"]]
@@ -162,9 +218,23 @@ def extract_image(job) -> list[dict]:
         if sy0 < gray_crop.shape[0] and sx0 < gray_crop.shape[1] and sy1 > sy0 and sx1 > sx0:
             mask_crop[sy0:sy1, sx0:sx1] = mask[: sy1 - sy0, : sx1 - sx0]
         if int(mask_crop.sum()) == 0:
+            yy0, xx0, yy1, xx1 = y, x, y + bh, x + bw
             mask_crop = mask
-            gray_crop = grayf[y : y + bh, x : x + bw]
+            gray_crop = grayf[yy0:yy1, xx0:xx1]
         int_inside, int_ring = ring_stats(gray_crop, x, y, x + bw, y + bh, mask_crop.astype(bool))
+
+        ys, xs = np.nonzero(mask_crop)
+        if len(ys) > 2:
+            eig = np.sort(np.linalg.eigvalsh(np.cov(np.stack([xs, ys]).astype(np.float64))))[::-1]
+        else:
+            eig = np.asarray([1.0, 1.0])
+        major = float(4.0 * np.sqrt(max(eig[0], 1e-6)))
+        minor = float(4.0 * np.sqrt(max(eig[1], 1e-6)))
+        ring = cv2.dilate(mask_crop.astype(np.uint8), ring_kernel).astype(bool) & ~mask_crop.astype(bool)
+        fg_crop = mean_map[0, yy0:yy1, xx0:xx1]
+        spine_crop = mean_map[1, yy0:yy1, xx0:xx1]
+        fg_bank_crop = {key: (labels[yy0:yy1, xx0:xx1], areas) for key, (labels, areas) in fg_banks.items()}
+        spine_bank_crop = {key: (labels[yy0:yy1, xx0:xx1], areas) for key, (labels, areas) in spine_banks.items()}
 
         ious = det_iou[index] if det_iou.shape[1] else np.zeros(0, dtype=np.float32)
         if ious.size:
@@ -199,6 +269,33 @@ def extract_image(job) -> list[dict]:
             "int_diff": int_ring - int_inside,
             "int_contrast": (int_ring - int_inside) / image_std,
         }
+        parent_index = int(node["parent"])
+        child_indices = [int(c) for c in node["children"]]
+        parent_area_ratio = float(area / max(node_area[parent_index], 1.0)) if parent_index >= 0 else 1.0
+        parent_mean_drop = float(mean_p_arr[parent_index] - node["mean_p"]) if parent_index >= 0 else 0.0
+        child_area_ratio = float(max((node_area[c] for c in child_indices), default=0.0) / area)
+        child_mean_gain = float(max((mean_p_arr[c] for c in child_indices), default=0.0) - node["mean_p"])
+        feats.update(
+            {
+                "shape_major": major,
+                "shape_minor": minor,
+                "shape_elong": float(major / max(minor, 1e-3)),
+                "shape_major_norm": float(major / np.sqrt(area)),
+                "shape_minor_norm": float(minor / np.sqrt(area)),
+                "mean_rank": float(mean_rank[index]),
+                "area_rank": float(area_rank[index]),
+                "image_n_strong": n_strong,
+                "parent_area_ratio": parent_area_ratio,
+                "parent_mean_drop": parent_mean_drop,
+                "child_area_ratio": child_area_ratio,
+                "child_mean_gain": child_mean_gain,
+                "int_inside_norm": float((int_inside - disk_mean) / disk_std),
+                "int_ring_norm": float((int_ring - disk_mean) / disk_std),
+                "ring_contrast_norm": float((int_ring - int_inside) / disk_std),
+            }
+        )
+        add_map_features(feats, "fgmap", fg_crop, mask_crop.astype(bool), ring, fg_bank_crop, area)
+        add_map_features(feats, "spinemap", spine_crop, mask_crop.astype(bool), ring, spine_bank_crop, area)
         _feature_from_views(fg_mean_views, "view_fg_mean", feats)
         _feature_from_views(fg_support_views, "view_fg_support", feats)
         _feature_from_views(spine_mean_views, "view_spine_mean", feats)
@@ -220,12 +317,15 @@ def extract_image(job) -> list[dict]:
                 feats[f"{prefix}_max_cover_det"] = float(cd.max())
                 feats[f"{prefix}_conf_at_max_iou"] = float(cf[best])
                 feats[f"{prefix}_max_conf_x_cover"] = float((cf * cn).max())
+                feats[f"{prefix}_max_iou_x_conf"] = float((di * cf).max())
+                feats[f"{prefix}_best_conf_iou50"] = float(np.where(di > 0.5, cf, 0.0).max())
                 feats[f"{prefix}_hits_iou25"] = float((di > 0.25).sum())
+                feats[f"{prefix}_hits_iou30"] = float((di > 0.3).sum())
                 feats[f"{prefix}_hits_iou45"] = float((di > 0.45).sum())
                 family_hits25 += int(di.max() > 0.25)
                 family_hits45 += int(di.max() > 0.45)
             else:
-                for suffix in ("max_iou", "max_cover_node", "max_cover_det", "conf_at_max_iou", "max_conf_x_cover", "hits_iou25", "hits_iou45"):
+                for suffix in ("max_iou", "max_cover_node", "max_cover_det", "conf_at_max_iou", "max_conf_x_cover", "max_iou_x_conf", "best_conf_iou50", "hits_iou25", "hits_iou30", "hits_iou45"):
                     feats[f"{prefix}_{suffix}"] = 0.0
         feats["det_family_hits_iou25"] = float(family_hits25)
         feats["det_family_hits_iou45"] = float(family_hits45)
