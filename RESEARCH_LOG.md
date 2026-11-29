@@ -5648,3 +5648,11 @@ in-sample で選んだ tau=0.35 は 0.453-0.459 に悪化したため、現時�
 今後は inner cross-fit による honest tau 選択が必要。目標 0.48 との差は約 0.018。
 主な不足は RQ (0.67 vs oracle 0.84) であり、SQ は 0.69 と既に winner final mean IoU 0.691 に近い。
 つまり次の bottleneck は boundary よりも candidate ranking/FP 抑制である。
+
+**S3 feature ablation**: `--drop-regex` を evaluator に追加し、feature group の寄与を測定した。
+global/position 系 (`image_*`, `bbox_*`, `centroid_*`, `cent_r`) を落としても平均 PQ はほぼ不変
+(fold0/2 fixed tau=0.25 で 0.4612/0.4622) で、これらは split-importance が高い割に性能上の必須特徴ではない。
+detector evidence を落とすと相関が 0.616/0.655、PQ が 0.4433/0.4402 まで低下し、約 -0.02 PQ の最大寄与を持つ。
+view evidence を落としても相関は 0.683/0.711、PQ は 0.4580/0.4615 とほぼ維持されるため、現行の
+view 集約特徴は mean probability/detector evidence に対する追加情報が小さい。次の特徴改善は
+単純な view mean ではなく、winner のような競合・形状モーメント・view 間 mask stability 相当を狙うべきである。

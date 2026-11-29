@@ -6,6 +6,7 @@ import argparse
 import gzip
 import json
 import pickle
+import re
 import sys
 import time
 from collections import defaultdict
@@ -75,11 +76,14 @@ def main() -> None:
     parser.add_argument("--tree-root", type=Path, default=DEFAULT_TREE)
     parser.add_argument("--out", type=Path, default=Path("analysis/s3_tree_scorer_results.json"))
     parser.add_argument("--n-estimators", type=int, default=300)
+    parser.add_argument("--drop-regex", type=str, default="")
     args = parser.parse_args()
     started = time.time()
     payload = pickle.load(open(args.dataset, "rb"))
     df = pd.DataFrame(payload["rows"])
     features = [c for c in df.columns if c not in EXCLUDE]
+    if args.drop_regex:
+        features = [c for c in features if not re.search(args.drop_regex, c)]
     print(f"rows={len(df)} features={len(features)} positive={(df.target>0).mean():.3f}", flush=True)
     gt = load_gt(TRAIN_ANN)
     packs = {}
