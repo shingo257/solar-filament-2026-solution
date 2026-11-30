@@ -65,3 +65,11 @@ winner 式 boundary redraw は raw から安定的に改善し、v2 baseline で
 188 features の scorer について capacity/target/weighting/seed sweep を行った。大きい LightGBM (leaves31) は fold 間で不安定で、inner train と test の両方で leaves7/min60 が最も頑健だった。raw mean target、uniform weighting、invsqrt node weighting、seed10 averaging はいずれも改善しなかった。採用構成 leaves7/min60/lr0.05/seed3 の redraw 後 OOF PQ は **fold0 0.4667 / fold2 0.4676、mean 0.4671**。0.48 との残差は約 **0.013**。
 
 error analysis では、selected false positive の約半分は GT overlap がほぼ無い clear false positive、残りは raw mean target 0.4-0.5 の near-miss scale/boundary 難例だった。同じ S1 model の D4 view stability だけでは分離が不足しているため、次の主対象は変わらず独立 U-Net evidence。ResNet34 evidence model の学習は完了し inference に入っている。ConvNeXt-long model は L4 で学習中。
+
+### S3/S4 第四段結果: winner exact redraw で mean 0.46846、independent evidence scorer は不採用
+
+ResNet34 (24k) と ConvNeXt-long (48k) の independent evidence U-Net artifact を検証・展開し、2 つの利用経路を分けて評価した。まず scorer は既存 leaf7 のまま、redraw map だけを winner exact の cnxL+R34 平均に変えると、fold0 **0.468310** / fold2 **0.468608**、mean **0.468459**。従来 best mean 0.467141 から両 foldで改善したため、現行採用候補はこの構成である。0.48 との残差は約 0.01154。
+
+一方、同じ independent U-Net から winner-style foreground/spine map block・simple statistics・D4 cross-view stability を抽出して scorer feature に加えても、cnxL-only mean 0.468332、R34+cnxL map mean 0.468272、full evidence mean 0.467993 で、同じ redraw map の baseline 0.468459 を超えなかった。leaf15 も悪化したため、capacity 不足ではない。独立 U-Net は redraw map としては有効だが、現行 2-fold scorer の特徴としては fold-stable な改善にならなかった。
+
+次の最優先仮説は、特徴追加ではなく **fold1 evidence を含む leave-one-fold-out 3-fold crossfit** による scorer 学習画像数の倍増である。fold1 の ConvNeXt 24k/48k と ResNet34 artifact がそろい次第、tree cache・feature extraction・crossfit scorer を fold 数に依存しない形で評価する。redraw map は当面 cnxL+R34 平均を既定とする。

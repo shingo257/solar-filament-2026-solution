@@ -32,7 +32,7 @@ def validate_view_cache(output_root: Path, sample_limit: int = 0) -> dict:
                 mean = data["mean"]
                 views = data["views"]
                 shape_ok = mean.shape == (2, 2048, 2048) and views.shape == (8, 2, 2048, 2048)
-                recomputed = np.round(views.astype(np.float32).mean(axis=0) * 255).astype(np.uint8)
+                recomputed = np.rint(views.astype(np.float32).mean(axis=0)).astype(np.uint8)
                 diff = np.abs(recomputed.astype(np.int16) - mean.astype(np.int16))
                 fg = mean[0].astype(np.float32) / 255.0
                 rows.append(

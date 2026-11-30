@@ -117,7 +117,7 @@ def process_image(job):
         rm = redraw(mask, probability, radius)
         clipped = rm.astype(bool) & ~painted
         painted |= clipped
-        if clipped.any():
+        if int(clipped.sum()) >= 100:
             redrawn.append(encode_sparse(clipped.astype(np.uint8)))
     return fold, stem, raw, redrawn
 

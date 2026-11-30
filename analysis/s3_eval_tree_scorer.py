@@ -135,49 +135,63 @@ def add_tree_shell_features(df: pd.DataFrame, tree_root: Path) -> None:
         "children_shell_mean", "children_shell_contrast", "children_area_frac",
         "parent_child_shell_delta",
     ]
-    for col in cols:
-        df[col] = np.nan
+    arrays = {col: np.full(len(df), np.nan, dtype=np.float64) for col in cols}
     for fold in (0, 2):
         for path in sorted((tree_root / f"fold{fold}").glob("*.pkl.gz")):
             payload = load_shard(path)
             stem = payload["file"]
             nodes = payload["nodes"]
-            area = np.asarray([n["area"] for n in nodes], dtype=np.float64)
-            mass = np.asarray([n["mass"] for n in nodes], dtype=np.float64)
-            mean_p = np.asarray([n["mean_p"] for n in nodes], dtype=np.float64)
-            for pos, node in enumerate(nodes):
-                key = (fold, stem, int(node["index"]))
-                row_index = row_lookup.get(key)
-                if row_index is None:
+            n = len(nodes)
+            row_indices = np.array([row_lookup.get((fold, stem, int(node["index"])), -1) for node in nodes], dtype=np.int64)
+            valid_row = row_indices >= 0
+            if not valid_row.any():
+                continue
+            area = np.asarray([n2["area"] for n2 in nodes], dtype=np.float64)
+            mass = np.asarray([n2["mass"] for n2 in nodes], dtype=np.float64)
+            mean_p = np.asarray([n2["mean_p"] for n2 in nodes], dtype=np.float64)
+            parent = np.asarray([int(n2["parent"]) for n2 in nodes], dtype=np.int32)
+            local = {col: np.full(n, np.nan, dtype=np.float64) for col in cols}
+
+            has_parent = valid_row & (parent >= 0)
+            pos = np.nonzero(has_parent)[0]
+            par = parent[pos]
+            shell_area = area[par] - area[pos]
+            good = shell_area > 1
+            pos_good, par_good = pos[good], par[good]
+            shell_area_good = shell_area[good]
+            shell_mean = (mass[par_good] - mass[pos_good]) / shell_area_good
+            local["parent_shell_mean"][pos_good] = shell_mean
+            local["parent_shell_contrast"][pos_good] = mean_p[pos_good] - shell_mean
+            local["parent_shell_area_frac"][pos_good] = shell_area_good / np.maximum(area[par_good], 1.0)
+
+            for node_pos, node in enumerate(nodes):
+                if not valid_row[node_pos]:
                     continue
-                parent = int(node["parent"])
-                childmax_shell_mean = np.nan
-                if parent >= 0:
-                    shell_area = area[parent] - area[pos]
-                    if shell_area > 1:
-                        shell_mean = (mass[parent] - mass[pos]) / shell_area
-                        df.at[row_index, "parent_shell_mean"] = shell_mean
-                        df.at[row_index, "parent_shell_contrast"] = mean_p[pos] - shell_mean
-                        df.at[row_index, "parent_shell_area_frac"] = shell_area / max(area[parent], 1.0)
                 children = [int(c) for c in node["children"]]
-                if children:
-                    child = max(children, key=lambda c: area[c])
-                    shell_area = area[pos] - area[child]
-                    if shell_area > 1:
-                        childmax_shell_mean = (mass[pos] - mass[child]) / shell_area
-                        df.at[row_index, "childmax_shell_mean"] = childmax_shell_mean
-                        df.at[row_index, "childmax_shell_contrast"] = mean_p[pos] - childmax_shell_mean
-                        df.at[row_index, "childmax_shell_area_frac"] = shell_area / max(area[pos], 1.0)
-                    child_area = float(area[children].sum())
-                    child_mass = float(mass[children].sum())
-                    all_shell_area = area[pos] - child_area
-                    if all_shell_area > 1:
-                        all_shell_mean = (mass[pos] - child_mass) / all_shell_area
-                        df.at[row_index, "children_shell_mean"] = all_shell_mean
-                        df.at[row_index, "children_shell_contrast"] = mean_p[pos] - all_shell_mean
-                    df.at[row_index, "children_area_frac"] = child_area / max(area[pos], 1.0)
-                if np.isfinite(df.at[row_index, "parent_shell_mean"]) and np.isfinite(childmax_shell_mean):
-                    df.at[row_index, "parent_child_shell_delta"] = df.at[row_index, "parent_shell_mean"] - childmax_shell_mean
+                if not children:
+                    continue
+                child = max(children, key=lambda c: area[c])
+                shell_area = area[node_pos] - area[child]
+                if shell_area > 1:
+                    shell_mean = (mass[node_pos] - mass[child]) / shell_area
+                    local["childmax_shell_mean"][node_pos] = shell_mean
+                    local["childmax_shell_contrast"][node_pos] = mean_p[node_pos] - shell_mean
+                    local["childmax_shell_area_frac"][node_pos] = shell_area / max(area[node_pos], 1.0)
+                child_area = float(area[children].sum())
+                child_mass = float(mass[children].sum())
+                all_shell_area = area[node_pos] - child_area
+                if all_shell_area > 1:
+                    all_shell_mean = (mass[node_pos] - child_mass) / all_shell_area
+                    local["children_shell_mean"][node_pos] = all_shell_mean
+                    local["children_shell_contrast"][node_pos] = mean_p[node_pos] - all_shell_mean
+                local["children_area_frac"][node_pos] = child_area / max(area[node_pos], 1.0)
+
+            delta_mask = np.isfinite(local["parent_shell_mean"]) & np.isfinite(local["childmax_shell_mean"])
+            local["parent_child_shell_delta"][delta_mask] = local["parent_shell_mean"][delta_mask] - local["childmax_shell_mean"][delta_mask]
+            for col in cols:
+                arrays[col][row_indices[valid_row]] = local[col][valid_row]
+    for col in cols:
+        df[col] = arrays[col]
 
 
 def row_weights(rows: pd.DataFrame, gt: dict, mode: str) -> pd.Series:
@@ -213,6 +227,7 @@ def main() -> None:
     parser.add_argument("--learning-rate", type=float, default=0.05)
     parser.add_argument("--weight-mode", choices=["record", "uniform", "invsqrt_nodes", "inv_nodes"], default="record")
     parser.add_argument("--seed-count", type=int, default=3)
+    parser.add_argument("--skip-inner-tau-selection", action="store_true", help="use fixed tau 0.25 without fitting inner cross-fit models")
     args = parser.parse_args()
     started = time.time()
     payload = pickle.load(open(args.dataset, "rb"))
@@ -266,24 +281,28 @@ def main() -> None:
         # Inner two-way cross-fit inside the train fold.  Tau is tuned only on
         # train-fold rows whose scores were produced by a model trained on the
         # complementary half, avoiding the optimistic in-sample tau scan.
-        train_files = sorted(train["file"].unique())
-        validation_parts = []
-        for half in (0, 1):
-            validation_files = {fn for fn in train_files if stable_half(fn) == half}
-            inner_val = train[train.file.isin(validation_files)].copy()
-            inner_train = train[~train.file.isin(validation_files)].copy()
-            inner_weights = row_weights(inner_train, gt, args.weight_mode)
-            (inner_val_pred,), _ = (fit_two_head_ensemble if args.two_head else fit_seed_ensemble)(inner_train, features, inner_weights, args.n_estimators, [inner_val], args.seed_count, args.num_leaves, args.min_child_samples, args.learning_rate)
-            validation_parts.append(pd.Series(inner_val_pred, index=inner_val.index))
-        validation_score = pd.concat(validation_parts).sort_index()
+        if args.skip_inner_tau_selection:
+            best_tau, best_train = 0.25, None
+            train_scan = {}
+        else:
+            train_files = sorted(train["file"].unique())
+            validation_parts = []
+            for half in (0, 1):
+                validation_files = {fn for fn in train_files if stable_half(fn) == half}
+                inner_val = train[train.file.isin(validation_files)].copy()
+                inner_train = train[~train.file.isin(validation_files)].copy()
+                inner_weights = row_weights(inner_train, gt, args.weight_mode)
+                (inner_val_pred,), _ = (fit_two_head_ensemble if args.two_head else fit_seed_ensemble)(inner_train, features, inner_weights, args.n_estimators, [inner_val], args.seed_count, args.num_leaves, args.min_child_samples, args.learning_rate)
+                validation_parts.append(pd.Series(inner_val_pred, index=inner_val.index))
+            validation_score = pd.concat(validation_parts).sort_index()
 
-        best_tau, best_train = None, None
-        train_scan = {}
-        for tau in taus:
-            score = evaluate_selection(packs[train_fold], validation_score, tau, fold_gts[train_fold])
-            train_scan[str(tau)] = score
-            if best_train is None or score["pq"] > best_train["pq"]:
-                best_tau, best_train = tau, score
+            best_tau, best_train = None, None
+            train_scan = {}
+            for tau in taus:
+                score = evaluate_selection(packs[train_fold], validation_score, tau, fold_gts[train_fold])
+                train_scan[str(tau)] = score
+                if best_train is None or score["pq"] > best_train["pq"]:
+                    best_tau, best_train = tau, score
 
         weights = row_weights(train, gt, args.weight_mode)
         (train_pred, test_pred), model = (fit_two_head_ensemble if args.two_head else fit_seed_ensemble)(train, features, weights, args.n_estimators, [train, test], args.seed_count, args.num_leaves, args.min_child_samples, args.learning_rate)
@@ -308,7 +327,7 @@ def main() -> None:
             "best_train_tau": float(best_tau),
             "best_train_score": best_train,
             "train_tau_scan": train_scan,
-            "tau_selection": "two-way inner cross-fit within train fold",
+            "tau_selection": "fixed025" if args.skip_inner_tau_selection else "two-way inner cross-fit within train fold",
             "test": test_scores,
             "top_importance": [[k, int(v)] for k, v in importance],
         }

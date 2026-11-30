@@ -58,6 +58,8 @@ def process_image(job):
         cover_comp = np.zeros(8, dtype=np.float64)
         area_ratio = np.zeros(8, dtype=np.float64)
         both50 = np.zeros(8, dtype=np.float64)
+        inside_mean = np.zeros(8, dtype=np.float64)
+        inside_support50 = np.zeros(8, dtype=np.float64)
         ring_mean = np.zeros(8, dtype=np.float64)
         ring_diff = np.zeros(8, dtype=np.float64)
         ring_support = np.zeros(8, dtype=np.float64)
@@ -70,6 +72,8 @@ def process_image(job):
         for view_index, (labels, comp_areas) in enumerate(per_view):
             fg_crop = views[view_index, channel, y0:y1, x0:x1].astype(np.float32) / 255.0
             inside_values = fg_crop[mask_crop]
+            inside_mean[view_index] = inside_values.mean()
+            inside_support50[view_index] = (inside_values > 0.5).mean()
             ring_values = fg_crop[ring]
             if ring_values.size:
                 ring_mean[view_index] = ring_values.mean()
@@ -99,6 +103,8 @@ def process_image(job):
             f"{prefix}_hits_iou50": float((iou > 0.5).sum()),
             f"{prefix}_hits_both50": float(both50.sum()),
         }
+        aggregate(inside_mean, f"{prefix}_inside_mean", feats)
+        aggregate(inside_support50, f"{prefix}_inside_support50", feats)
         aggregate(iou, f"{prefix}_iou", feats)
         aggregate(cover_node, f"{prefix}_cover_node", feats)
         aggregate(cover_comp, f"{prefix}_cover_comp", feats)

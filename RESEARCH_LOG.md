@@ -5707,3 +5707,24 @@ fold0 は band/r2/w0.5 が 0.4638 で最良、fold2 は band/r2/w0.5 0.4646 と 
 **error analysis**: 現在の selected target-zero node の `raw_mean_target` 中央値は fold0 0.136 / fold2 0.179 で、約半分は GT overlap のほぼ無い clear false positive。一方で raw 0.4-0.5 の near-miss は detector evidence・view stability が高く、単なる recognition ではなく nested scale/boundary の難例である。同じ S1 model の D4 view stability は positive/zero の mean separation が小さく (例: `vc_iou_min` 0.848 vs 0.753 だが clear false 内では差が小さい)、独立な evidence model が必要という仮説を補強する。
 
 **infrastructure**: `analysis/s3_augment_view_components.py` を artifact root/channel/threshold/prefix 指定可能にし、独立 U-Net cache から同じ instance-stability 特徴を抽出できるようにした。`analysis/s4_redraw_eval.py` は secondary artifact の mean foreground を平均して redraw できる。`analysis/s1_inspect_artifact.py` は artifact prefix 任意化に加え、view cache shape・mean=recomputed mean(views)・foreground support の検証を行う。
+
+## 2026-11-30 — independent U-Net evidence: exact redraw は微増、evidence scorer は現時点で不採用
+
+**artifact と検証**: ResNet34 evidence U-Net (`s1_output_r34`, 24k steps) と ConvNeXt-long evidence U-Net (`s1_output_cnxl`, 48k steps) の fold0/fold2 view cache を SHA/byte 検証済み artifact から利用した。`s1_inspect_artifact.py` の validation bug を修正した。従来は quantized uint8 `views` を再度 255 倍して mean を再計算していたため正常 artifact が mismatch 扱いになっていたが、修正後は両 artifact とも rounding 差のみ (max diff 1) だった。
+
+**winner exact redraw map (採用候補)**: 既存 leaf7 scorer の選択は変えず、redraw probability map だけを winner exact と同じ cnxL+R34 平均へ変更した。固定 tau=0.25・radius2・min-painted-area100 の redraw で、fold0 **0.468310** / fold2 **0.468608**、mean **0.468459**。従来 best (base S1 map redraw) の fold0 0.466675 / fold2 0.467607、mean 0.467141 から両 foldで改善し、mean +0.00132。0.48 target との残差は約 0.01154。redraw は依然として主に SQ を改善するが、TP も fold0 1814→1821、fold2 1801→1805 に増えた。成果物: `C:/work/solar_counterfactual/s4_redraw_leaves7_cnxl_r34.json`。
+
+**independent evidence extraction**: `analysis/s3_augment_map_features.py` を追加し、各 independent U-Net cache から winner-style foreground/spine map block に加えて simple map statistics と D4 cross-view stability statistics を抽出した。cnxL/R34 とも 98,640 rows・44列・NaN なし。抽出はメモリ最適化 (view cache の不要 copy 除去、full-image nonzero 回避) 後に安定した。成果物: `s3_cnxl_map_features.pkl`・`s3_r34_map_features_v2.pkl` (いずれも `C:/work/solar_counterfactual`)。
+
+**evidence scorer (mixed/negative)**: leaf7/min60/lr0.05/seed3・fixed tau=0.25 で評価した。cnxL evidence 単独は raw PQ fold0 0.4659 / fold2 0.4637、cnxL+R34 redraw 後は fold0 0.468800 / fold2 0.467864、mean 0.468332。R34+cnxL map evidence は redraw mean 0.468272、cross-view まで含む full evidence は redraw mean 0.467993。いずれも同じ redraw map を使う baseline mean 0.468459 を超えず、fold 間の符号も一貫しない。feature importance 上位は引き続き detector-consensus interaction (`det_iouconf_*`, `det_prod_best_conf_iou50`) で、independent U-Net 特徴は上位に入らなかった。leaf15 は fold0 0.4633 / fold2 0.4624 と leaf7 より悪く、capacity 不足はこの失敗の主因ではない。
+
+| scorer evidence | redraw fold0 | redraw fold2 | mean |
+|---|---:|---:|---:|
+| baseline leaf7, cnxL+R34 redraw | **0.468310** | **0.468608** | **0.468459** |
+| + cnxL evidence | 0.468800 | 0.467864 | 0.468332 |
+| + R34/cnxL map evidence | 0.468206 | 0.468338 | 0.468272 |
+| + R34/cnxL full evidence | 0.467636 | 0.468351 | 0.467993 |
+
+**解釈**: independent U-Net は redraw map としては有効だが、同じ情報を scorer feature として追加しても現行 2-fold crossfit では安定した識別力向上にならなかった。これは並行 union-pool 側の feature ablation (detector-bank evidence がいると U-Net evidence 追加で correlation が伸びない) と整合する。次の bottleneck は feature 追加自体より、scorer 学習画像数不足 (fold0/fold2 だけでは train 約235画像) と candidate union/detector-bank evidence の再現である可能性が高い。fold1 evidence による leave-one-fold-out 3-fold crossfit を最優先とする。
+
+**検証**: `tests/test_rle_sparse.py`・`tests/test_s2_tree_oracle.py`・`tests/test_eval_private_testset.py` で 5 tests pass。成果物 JSON は `C:/work/solar_counterfactual/`、Colab artifact は Drive 側に保存。ローカルの重い評価 job は残っていない。fold1 evidence 用の Colab 学習は継続中。
