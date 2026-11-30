@@ -5764,3 +5764,13 @@ fold0 は band/r2/w0.5 が 0.4638 で最良、fold2 は band/r2/w0.5 0.4646 と 
 **並行 integration**: foreign worktree の `s11_fold1_integration.py` は以前 Errno 28 で停止していたが、C:/G: 双方に 80GB 以上の空きを確認し、同一 `devin` owner・非稼働を確認したうえで再開した。結果はまだ出ていない。
 
 **detector-bank feasibility**: prod detector については honest fold1 YOLO 重み `runs/yolo_fold_1/weights/best.pt` と fold1 refiner `artifacts/mediseg_edgeattnet_refiner_fold1_resume.pt` が既に存在するため、fold1 cache は inference-only で作成できる見込み。一方、yolo26/sptal の fold1 honest 重みは存在せず、v121/v134 recipe の fold1 mirror 学習が必要。概算では yolo26 約3.5h + sptal 約2.25h の L4 学習で、キャッシュ inference を含めても 20 units 未満と見込まれる。これが残り 0.00965 を埋める最優先 structural improvement である。
+
+## 2026-12-01 — union-pool integration negative / honest fold1 prod cache / partial detector evidence negative
+
+**parallel union-pool closeout**: foreign-but-devin worktree の 3-fold union-pool integration は完了したが、heldout redraw PQ は fold0 **0.4602** / fold2 **0.4604** (`s4_3fold_cnxl_results.md`)。report 名通り redraw map は cnxL で、採用 line の cnxL+R34 winner exact redraw とは完全同条件ではないものの、採用 mean 0.470346 を大きく下回るため現時点では negative/comparison result として close する。
+
+**honest fold1 prod cache**: existing fold1 prod YOLO weight (`44ba9381a575...`) と fold1 refiner (`best_model` export sha256 `85b57ea7...`) を使い、Drive mount に依存しない self-contained Colab job で v140 schema の hflip OOF cache を作った。fold0 reference 10枚 self-test は mean count ratio **0.9746**、mean symmetric best-IoU **0.9553**、conf prefix MAE **0.0180** で、既存 hflip cache pipeline を十分に再現した。fold1 cache は 236 images / 3,147 proposals、sha256 `ed3d09259187d42bd047e5373911314ad7f28a1469f5af17823a376355467b08`。tuple schema・RLE size/counts は既存 cache と一致。
+
+**partial detector evidence scorer**: fold1 の prod features を real evidence として patch し、yolo26/sptal と incomplete cross-family aggregate は NaN missing に保持した (`s3_tree_dataset_v2_3fold_prodf1_detnan.pkl`)。cross-detector interaction は missing family がある行で skipna=False の NaN になるよう修正した。full 188-feature leaf7 scorer (fixed tau=0.25) の raw PQ は fold0 **0.4660** / fold2 **0.4639**。cnxL+R34 redraw 後は fold0 **0.4696** / fold2 **0.4674**、mean **0.4685** で、採用 best mean **0.470346** を超えなかった。fold1 PQ 0.124 は train/test detector-evidence distribution mismatch の artifact であり評価値として使わない。
+
+**結論**: prod-only partial detector evidence は採用 line を改善しなかった。残り bottleneck はやはり yolo26/sptal を含む full honest fold1 detector bank であり、v121/v134 recipe の fold1 mirror training が必要という判断を維持する。なお初回 cache 生成は成功したが、手動 download 時の Git Bash path conversion (`/content` の誤変換) で download できず session を先に停止したため artifact を喪失し、同じ job を再実行した。driver 経由では download が stop 前に行われることを確認済み。

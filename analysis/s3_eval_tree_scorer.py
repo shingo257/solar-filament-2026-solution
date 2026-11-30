@@ -276,16 +276,16 @@ def main() -> None:
     det_iou_cols = [f"det_{d}_max_iou" for d in ("prod", "yolo26", "sptal") if f"det_{d}_max_iou" in df]
     if len(det_iou_cols) == 3:
         vals = df[det_iou_cols]
-        df["det_iou_mean3"] = vals.mean(axis=1)
-        df["det_iou_min3"] = vals.min(axis=1)
-        df["det_iou_std3"] = vals.std(axis=1)
-        df["det_iou_prod3"] = vals.prod(axis=1)
+        df["det_iou_mean3"] = vals.mean(axis=1, skipna=False)
+        df["det_iou_min3"] = vals.min(axis=1, skipna=False)
+        df["det_iou_std3"] = vals.std(axis=1, skipna=False)
+        df["det_iou_prod3"] = vals.prod(axis=1, skipna=False)
     det_x_cols = [f"det_{d}_max_iou_x_conf" for d in ("prod", "yolo26", "sptal") if f"det_{d}_max_iou_x_conf" in df]
     if len(det_x_cols) == 3:
         vals = df[det_x_cols]
-        df["det_iouconf_mean3"] = vals.mean(axis=1)
-        df["det_iouconf_min3"] = vals.min(axis=1)
-        df["det_iouconf_max3"] = vals.max(axis=1)
+        df["det_iouconf_mean3"] = vals.mean(axis=1, skipna=False)
+        df["det_iouconf_min3"] = vals.min(axis=1, skipna=False)
+        df["det_iouconf_max3"] = vals.max(axis=1, skipna=False)
     if "fgmap_pb_mean" in df:
         df["fgmap_inside_ring_diff"] = df["fgmap_pb_mean"] - df["fgmap_ring_mean"]
         df["fgmap_inside_ring_ratio"] = df["fgmap_pb_mean"] / (df["fgmap_ring_mean"] + 1e-4)

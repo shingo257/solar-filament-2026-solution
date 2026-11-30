@@ -87,3 +87,9 @@ fold1 の cnxL/R34 independent evidence と base view-component evidence を補�
 採用構成は **3-fold det-NaN full-evidence leaf7 scorer + fixed tau=0.25 + cnxL+R34 winner-exact redraw**。redraw 後 OOF PQ は fold0 **0.470929** / fold2 **0.469763**、mean **0.470346** で、旧採用 mean 0.468459 から両 fold改善の +0.00189。0.48 target との残差は約 **0.00965**。
 
 次の最優先 bottleneck は honest fold1 detector bank。prod は fold1 YOLO/refiner 重みが既存なので inference-only で作れる見込みだが、yolo26/sptal は fold1 mirror training が必要。並行 worktree の union-pool 3-fold integration は disk space 回復後に再開済みで、結果を待って統合判断する。
+
+### S3/S4 第七段結果: union-pool negative、honest fold1 prod cache 作成、partial detector evidence は不採用
+
+並行 worktree の 3-fold union-pool integration は redraw PQ fold0 0.4602 / fold2 0.4604 で、採用 line 0.470929/0.469763 を下回り negative として close した。honest fold1 prod detector cache は self-contained Colab inference job で作成できた。fold0 reference self-test は mean symmetric best-IoU 0.9553 / count ratio 0.9746 で、出力 cache は 236 images・3,147 proposals・sha256 `ed3d09259187d42bd047e5373911314ad7f28a1469f5af17823a376355467b08`。
+
+ただし prod-only partial evidence を 3-fold scorer に入れた構成は redraw fold0 0.4696 / fold2 0.4674、mean 0.4685 で、採用 mean 0.470346 を超えなかった。fold1 test は distribution mismatch artifact のため評価に使わない。したがって次の structural improvement は変わらず yolo26/sptal fold1 mirror training + full honest fold1 detector bank である。

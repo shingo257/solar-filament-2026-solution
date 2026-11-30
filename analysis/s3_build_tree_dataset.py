@@ -41,6 +41,7 @@ DETS = ("prod", "yolo26", "sptal")
 
 CACHE_NAMES = {
     ("prod", 0): "prod_f0_hflip_ab8810916e34.pkl",
+    ("prod", 1): "prod_f1_hflip_44ba9381a575.pkl",
     ("prod", 2): "prod_f2_hflip_40ec31fd2c6a.pkl",
     ("yolo26", 0): "yolo26_f0_hflip_81981abf9b36.pkl",
     ("yolo26", 2): "yolo26_f2_hflip_0c8bb71f6ab4.pkl",
