@@ -19,9 +19,9 @@ def sha256_file(path: Path) -> str:
     return h.hexdigest()
 
 
-def validate_view_cache(output_root: Path, sample_limit: int = 0) -> dict:
+def validate_view_cache(output_root: Path, sample_limit: int = 0, folds=(0, 2)) -> dict:
     report = {}
-    for fold in (0, 2):
+    for fold in folds:
         cache_dir = output_root / "view_cache" / f"fold{fold}"
         files = sorted(cache_dir.glob("*.npz"))
         rows = []
@@ -65,6 +65,7 @@ def main() -> None:
     ap.add_argument("--extracted-name", default=None, help="directory name inside tar; defaults to artifact prefix")
     ap.add_argument("--extract", action="store_true")
     ap.add_argument("--cache-sample", type=int, default=0, help="validate only this many npz files per fold; 0 means all")
+    ap.add_argument("--folds", type=int, nargs="+", default=[0, 2])
     args = ap.parse_args()
     root = args.artifact_root
     tar_path = root / f"{args.artifact_prefix}.tar"
@@ -82,7 +83,7 @@ def main() -> None:
             tf.extractall(out, filter="data")
         print(f"extracted to {out}")
     output_root = root / "extracted" / extracted_name
-    for fold in (0, 2):
+    for fold in args.folds:
         eval_path = output_root / f"eval_fold{fold}.json"
         if eval_path.exists():
             rec = json.loads(eval_path.read_text(encoding="utf-8"))
@@ -96,7 +97,7 @@ def main() -> None:
                 f"seed_base={train_args.get('seed_base')} steps={train_args.get('steps')} batch={train_args.get('batch_size')}"
             )
     if output_root.exists():
-        report = validate_view_cache(output_root, sample_limit=args.cache_sample)
+        report = validate_view_cache(output_root, sample_limit=args.cache_sample, folds=args.folds)
         print("view_cache_validation " + json.dumps(report, indent=2))
 
 

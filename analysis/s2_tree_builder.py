@@ -162,16 +162,25 @@ def main() -> None:
                 results.append(future.result())
                 if len(results) % 25 == 0 or len(results) == len(jobs):
                     print(f"built {len(results)}/{len(jobs)} elapsed={time.time()-started:.1f}s", flush=True)
+    all_folds = sorted(int(path.name[len("fold"):]) for path in args.out.glob("fold*") if path.is_dir())
+    total_images = 0
+    total_nodes = 0
+    for fold in all_folds:
+        for shard in sorted((args.out / f"fold{fold}").glob("*.pkl.gz")):
+            total_images += 1
+            total_nodes += len(load_one(shard)["nodes"])
     manifest = {
         "version": BUILDER_VERSION,
         "artifact_root": str(args.artifact_root),
-        "folds": args.folds,
+        "folds": all_folds,
         "levels": args.levels,
         "min_area": args.min_area,
         "merge_ratio": args.merge_ratio,
-        "images": len(results),
-        "nodes": sum(row["nodes"] for row in results if row["nodes"] > 0),
+        "images": total_images,
+        "nodes": total_nodes,
         "cached_images": sum(1 for row in results if row["cached"]),
+        "last_run_folds": args.folds,
+        "last_run_images": len(results),
         "elapsed_sec": time.time() - started,
     }
     args.out.mkdir(parents=True, exist_ok=True)

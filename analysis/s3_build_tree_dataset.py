@@ -59,7 +59,18 @@ def load_detector_cache(path: Path) -> dict:
 
 
 def detector_caches(fold: int) -> dict[str, dict]:
-    return {det: load_detector_cache(DET_BASE / CACHE_NAMES[(det, fold)]) for det in DETS}
+    """Load honest detector caches when they exist; otherwise use empty evidence.
+
+    The v140 detector bank currently has honest OOF caches only for folds 0 and
+    2.  Fold 1 rows must still be buildable for three-fold U-Net cross-fit, but
+    detector-evidence models should either drop ``det_*`` features or treat the
+    fold-1 zeroes as a missing-evidence control rather than as honest detections.
+    """
+    out = {}
+    for det in DETS:
+        name = CACHE_NAMES.get((det, fold))
+        out[det] = load_detector_cache(DET_BASE / name) if name else {}
+    return out
 
 
 def ring_stats(gray: np.ndarray, x0: int, y0: int, x1: int, y1: int, mask: np.ndarray, ring_width: int = 12):

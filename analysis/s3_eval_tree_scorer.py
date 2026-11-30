@@ -119,7 +119,7 @@ def fit_two_head_ensemble(train: pd.DataFrame, features: list[str], weights: pd.
     return predictions, first_model
 
 
-def add_tree_shell_features(df: pd.DataFrame, tree_root: Path) -> None:
+def add_tree_shell_features(df: pd.DataFrame, tree_root: Path, folds: list[int] | tuple[int, ...] = (0, 2)) -> None:
     """Add exact probability-mass statistics of parent/child shell regions.
 
     Tree nodes store mass (the sum of foreground probability) and area.  Because
@@ -136,7 +136,7 @@ def add_tree_shell_features(df: pd.DataFrame, tree_root: Path) -> None:
         "parent_child_shell_delta",
     ]
     arrays = {col: np.full(len(df), np.nan, dtype=np.float64) for col in cols}
-    for fold in (0, 2):
+    for fold in folds:
         for path in sorted((tree_root / f"fold{fold}").glob("*.pkl.gz")):
             payload = load_shard(path)
             stem = payload["file"]
@@ -211,6 +211,35 @@ def stable_half(file_name: str) -> int:
     return hashlib.md5(file_name.encode("utf-8")).digest()[0] & 1
 
 
+def combine_official_scores(parts: list[dict]) -> dict:
+    """Micro-combine official PQ summaries evaluated on disjoint image sets."""
+    if len(parts) == 1:
+        return parts[0]
+    tp = int(sum(part["tp"] for part in parts))
+    fp = int(sum(part["fp"] for part in parts))
+    fn = int(sum(part["fn"] for part in parts))
+    iou_sum = float(sum(part["sq"] * part["tp"] for part in parts))
+    denominator = tp + 0.5 * fp + 0.5 * fn
+    return {
+        "pq": iou_sum / denominator if denominator else 0.0,
+        "sq": iou_sum / tp if tp else 0.0,
+        "rq": tp / denominator if denominator else 0.0,
+        "tp": tp,
+        "fp": fp,
+        "fn": fn,
+        "denominator": denominator,
+        "iou_threshold": parts[0].get("iou_threshold", 0.5),
+        "metric_version": parts[0].get("metric_version", "official-v1-2026-08-15"),
+    }
+
+
+def evaluate_selection_multi(packs: dict, scores: pd.Series, tau: float, fold_gts: dict, folds: list[int] | tuple[int, ...]) -> dict:
+    return combine_official_scores([
+        evaluate_selection(packs[fold], scores, tau, fold_gts[fold])
+        for fold in folds
+    ])
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dataset", type=Path, default=DEFAULT_DATASET)
@@ -227,6 +256,7 @@ def main() -> None:
     parser.add_argument("--learning-rate", type=float, default=0.05)
     parser.add_argument("--weight-mode", choices=["record", "uniform", "invsqrt_nodes", "inv_nodes"], default="record")
     parser.add_argument("--seed-count", type=int, default=3)
+    parser.add_argument("--folds", type=int, nargs="+", default=[0, 2])
     parser.add_argument("--skip-inner-tau-selection", action="store_true", help="use fixed tau 0.25 without fitting inner cross-fit models")
     args = parser.parse_args()
     started = time.time()
@@ -239,7 +269,7 @@ def main() -> None:
         df = df.merge(extra, on=["fold", "file", "node_index"], how="left", validate="one_to_one")
         if len(df) != before:
             raise RuntimeError(f"extra feature merge changed row count {before}->{len(df)}")
-    add_tree_shell_features(df, args.tree_root)
+    add_tree_shell_features(df, args.tree_root, args.folds)
     # Explicit cross-detector and probability-map interactions.  LightGBM can
     # represent interactions, but these compact consensus/ratio terms make the
     # evidence easier to exploit at the modest dataset size.
@@ -268,15 +298,16 @@ def main() -> None:
     gt = load_gt(TRAIN_ANN)
     packs = {}
     fold_gts = {}
-    for fold in (0, 2):
+    for fold in args.folds:
         packs[fold] = prepare_pack(args.tree_root, fold, df[df.fold == fold])
         fold_gts[fold] = {stem: gt[stem] for stem in packs[fold]}
-    results = {"features": features, "rows": len(df), "fit_target": args.target_column, "num_leaves": args.num_leaves, "min_child_samples": args.min_child_samples, "learning_rate": args.learning_rate, "n_estimators": args.n_estimators, "weight_mode": args.weight_mode, "seed_count": args.seed_count, "folds": {}}
+    results = {"features": features, "rows": len(df), "eval_folds": args.folds, "drop_regex": args.drop_regex, "fit_target": args.target_column, "num_leaves": args.num_leaves, "min_child_samples": args.min_child_samples, "learning_rate": args.learning_rate, "n_estimators": args.n_estimators, "weight_mode": args.weight_mode, "seed_count": args.seed_count, "folds": {}}
     crossfit_scores = []
     taus = [round(x, 2) for x in np.arange(0.05, 0.46, 0.05)]
 
-    for test_fold, train_fold in ((0, 2), (2, 0)):
-        train = df[df.fold == train_fold].copy()
+    for test_fold in args.folds:
+        train_folds = [fold for fold in args.folds if fold != test_fold]
+        train = df[df.fold != test_fold].copy()
         test = df[df.fold == test_fold].copy()
         # Inner two-way cross-fit inside the train fold.  Tau is tuned only on
         # train-fold rows whose scores were produced by a model trained on the
@@ -299,7 +330,7 @@ def main() -> None:
             best_tau, best_train = None, None
             train_scan = {}
             for tau in taus:
-                score = evaluate_selection(packs[train_fold], validation_score, tau, fold_gts[train_fold])
+                score = evaluate_selection_multi(packs, validation_score, tau, fold_gts, train_folds)
                 train_scan[str(tau)] = score
                 if best_train is None or score["pq"] > best_train["pq"]:
                     best_tau, best_train = tau, score
@@ -321,7 +352,7 @@ def main() -> None:
         importance_values = model.booster_.feature_importance(importance_type="gain")
         importance = sorted(zip(features, importance_values), key=lambda x: -x[1])[:15]
         results["folds"][str(test_fold)] = {
-            "train_fold": train_fold,
+            "train_fold": train_folds[0] if len(train_folds) == 1 else train_folds,
             "pearson": pearson,
             "spearman": spearman,
             "best_train_tau": float(best_tau),

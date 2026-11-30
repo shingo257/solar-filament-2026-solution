@@ -5728,3 +5728,25 @@ fold0 は band/r2/w0.5 が 0.4638 で最良、fold2 は band/r2/w0.5 0.4646 と 
 **解釈**: independent U-Net は redraw map としては有効だが、同じ情報を scorer feature として追加しても現行 2-fold crossfit では安定した識別力向上にならなかった。これは並行 union-pool 側の feature ablation (detector-bank evidence がいると U-Net evidence 追加で correlation が伸びない) と整合する。次の bottleneck は feature 追加自体より、scorer 学習画像数不足 (fold0/fold2 だけでは train 約235画像) と candidate union/detector-bank evidence の再現である可能性が高い。fold1 evidence による leave-one-fold-out 3-fold crossfit を最優先とする。
 
 **検証**: `tests/test_rle_sparse.py`・`tests/test_s2_tree_oracle.py`・`tests/test_eval_private_testset.py` で 5 tests pass。成果物 JSON は `C:/work/solar_counterfactual/`、Colab artifact は Drive 側に保存。ローカルの重い評価 job は残っていない。fold1 evidence 用の Colab 学習は継続中。
+
+## 2026-11-30 — fold1 base map / 3-fold crossfit: missing-detector NaN で mean redraw 0.46922、ただし fold-stable ではない
+
+**fold1 base artifact**: ConvNeXt-T 24k の fold1 artifact `s1_output_cnxf1.tar` を SHA256 検証 (`38c66110...77acf`) し、fold1 view cache 236枚を base cache に統合した。fixed-threshold PQ@0.5 は fold1 で 0.38193 (fold0/2 と同程度)。sample validation は shape 正常、mean=recomputed view mean との差は rounding のみ (max diff 1)。fold1 の dense component tree 236枚・50,929 nodes を構築し、tree pool は 707枚・149,569 nodes になった。
+
+**3-fold infrastructure**: `s2_tree_builder` / `s3_build_tree_dataset` / `s3_eval_tree_scorer` / `s3_augment_*` / `s4_redraw_eval` / `s1_inspect_artifact` を `--folds` 指定に対応させた。scorer は leave-one-fold-out (test fold 以外すべてで学習) をサポートし、inner tau selection は複数 train fold の official PQ を micro aggregate する。fold1 用 v2 dataset を構築して既存 fold0/2 rows と merge し、149,569 rows の `s3_tree_dataset_v2_3fold.pkl` を作った。
+
+**detector evidence missingness が本質的**: v140 detector bank の honest OOF cache は fold0/2 にしかない。fold1 の `det_*` を 0 で埋めると missing ではなく「detector non-hit」として学習され、fold1 test がほぼ全滅するだけでなく fold0/2 にも悪影響だった。そこで fold1 の `det_*` を NaN missing にした `s3_tree_dataset_v2_3fold_detnan.pkl` を作り、LightGBM の missing handling に任せた。fold1 の detector evidence がない限り fold1 PQ 自体は評価できないため、以下の full-feature 比較は fold0/2 のみを見る。
+
+| scorer / evidence | raw fold0 | raw fold2 | mean 0/2 |
+|---|---:|---:|---:|
+| 2-fold, no detector | 0.452088 | 0.450870 | 0.451479 |
+| 3-fold, no detector | **0.456692** | 0.449903 | **0.453298** |
+| 2-fold, full base evidence (strict control) | 0.462516 | 0.465018 | 0.463767 |
+| 3-fold, fold1 det zero | 0.463930 | 0.459121 | 0.461526 |
+| 3-fold, fold1 det NaN | **0.469060** | 0.462840 | **0.465950** |
+
+**解釈**: detector evidence を除いた controlled comparison では、学習画像数の増加は mean +0.00182 だが fold0改善・fold2微悪化で効果は小さい。full evidence でも det NaN 3-fold は strict 2-fold control より mean +0.00218 だが、改善は fold0 (+0.00654) に集中し fold2 は -0.00218。画像多様性は有用そうだが、現時点では fold-stable な大幅改善ではない。leaves15 は mean 0.46531 で leaves7 (0.46595) を超えず、データ増加後も leaf7 が残った。inner cross-fit tau は fold0 tau0.30・fold2 tau0.25 を選んだが、raw 差は小さく fixed tau 結論を変えない。
+
+**winner exact redraw**: det-NaN 3-fold scores を cnxL+R34 平均 map・tau0.25・radius2 で redraw すると、fold0 **0.471069** / fold2 **0.467364**、mean **0.469216**。従来採用 best mean 0.468459 から +0.00076 で数値上は新しい mean-best だが、fold0では +0.00276、fold2では -0.00124 と符号が揃わない。したがってこれは「採用確定」ではなく、fold1 detector evidence または union/independent evidence 統合後に再検証すべき有力候補と位置づける。成果物: `s3_3fold_detnan_results.json`, `s4_redraw_3fold_detnan_cnxl_r34.json` (いずれも `C:/work/solar_counterfactual`)。
+
+**次の bottleneck**: fold1 detector bank がないことが full 3-fold OOF の直接評価を妨げている。NaN missing で fold1 rows を弱い証拠として使う方法は有効だが、winner の full evidence 再現には honest fold1 detector cache が必要。並行 worktree の union-pool 3-fold integration と、fold1 R34/cnxL artifact 完了後の independent evidence 再評価を優先する。

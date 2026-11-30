@@ -133,11 +133,12 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--out", type=Path, default=Path("analysis/s4_redraw_results.json"))
+    parser.add_argument("--folds", type=int, nargs="+", default=[0, 2])
     args = parser.parse_args()
     started = time.time()
     score_df = pickle.load(open(args.scores, "rb"))
     jobs = []
-    for fold in (0, 2):
+    for fold in args.folds:
         fold_scores = score_df[score_df.fold == fold]
         for shard in sorted((args.tree_root / f"fold{fold}").glob("*.pkl.gz")):
             stem = shard.name[:-len(".pkl.gz")]
@@ -151,8 +152,8 @@ def main() -> None:
     if args.limit:
         jobs = jobs[: args.limit]
     raw_map = {(0, None): None}
-    raw_predictions = {0: {}, 2: {}}
-    redraw_predictions = {0: {}, 2: {}}
+    raw_predictions = {fold: {} for fold in args.folds}
+    redraw_predictions = {fold: {} for fold in args.folds}
     if args.workers <= 1:
         iterable = []
         for job in jobs:
@@ -170,7 +171,7 @@ def main() -> None:
         redraw_predictions[fold][stem] = red
     gt = load_gt(TRAIN_ANN)
     results = {"tau": args.tau, "radius": args.radius, "folds": {}}
-    for fold in (0, 2):
+    for fold in args.folds:
         fold_gt = {stem: gt[stem] for stem in raw_predictions[fold]}
         raw_score = official_score(raw_predictions[fold], fold_gt)
         redraw_score = official_score(redraw_predictions[fold], fold_gt)

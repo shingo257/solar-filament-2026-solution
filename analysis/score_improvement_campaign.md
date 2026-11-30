@@ -73,3 +73,9 @@ ResNet34 (24k) と ConvNeXt-long (48k) の independent evidence U-Net artifact �
 一方、同じ independent U-Net から winner-style foreground/spine map block・simple statistics・D4 cross-view stability を抽出して scorer feature に加えても、cnxL-only mean 0.468332、R34+cnxL map mean 0.468272、full evidence mean 0.467993 で、同じ redraw map の baseline 0.468459 を超えなかった。leaf15 も悪化したため、capacity 不足ではない。独立 U-Net は redraw map としては有効だが、現行 2-fold scorer の特徴としては fold-stable な改善にならなかった。
 
 次の最優先仮説は、特徴追加ではなく **fold1 evidence を含む leave-one-fold-out 3-fold crossfit** による scorer 学習画像数の倍増である。fold1 の ConvNeXt 24k/48k と ResNet34 artifact がそろい次第、tree cache・feature extraction・crossfit scorer を fold 数に依存しない形で評価する。redraw map は当面 cnxL+R34 平均を既定とする。
+
+### S3/S4 第五段結果: fold1 base map + det-NaN 3-fold で mean redraw 0.46922、ただし未確定
+
+fold1 base probability-map artifact (ConvNeXt-T 24k) を SHA 検証・統合し、fold1 tree 50,929 nodes と v2 scorer rows を構築した。pipeline は `--folds` 指定で leave-one-fold-out 3-fold crossfit をサポートする。fold1 には honest detector cache がないため、`det_*` を zero fill した場合と NaN missing にした場合を分けて評価した。zero fill は missing modality を detector non-hit と混同し、fold0/2 mean 0.46153 に悪化した。NaN missing では fold0 0.469060 / fold2 0.462840、mean 0.465950 で、同じ feature set の strict 2-fold control mean 0.463767 を +0.00218 上回った。detector を落とした control でも 3-fold は mean +0.00182 だったため、画像多様性の効果は正だが小さい。
+
+cnxL+R34 winner exact redraw では fold0 **0.471069** / fold2 **0.467364**、mean **0.469216**。従来 best mean 0.468459 をわずかに上回る一方、fold0改善・fold2悪化で fold-stable ではない。leaves15 は悪化、inner tau も fixed tau 結論を変えなかった。現時点ではこの構成を mean-best candidate とし、採用確定は保留する。fold1 test は detector evidence 欠損のため評価不能であり、full 3-fold OOF を主張しない。次は honest fold1 detector evidence の作成可否、並行 worktree の union-pool 3-fold integration、fold1 R34/cnxL artifact 完了後の independent evidence 再評価。

@@ -143,10 +143,11 @@ def main() -> None:
     parser.add_argument("--workers", type=int, default=8)
     parser.add_argument("--limit", type=int, default=0)
     parser.add_argument("--prefix", default="ev2_")
+    parser.add_argument("--folds", type=int, nargs="+", default=[0, 2])
     args = parser.parse_args()
     started = time.time()
     jobs = []
-    for fold in (0, 2):
+    for fold in args.folds:
         for shard in sorted((args.tree_root / f"fold{fold}").glob("*.pkl.gz")):
             stem = shard.name[:-len(".pkl.gz")]
             cache = args.artifact_root / "view_cache" / f"fold{fold}" / f"{stem}.npz"
