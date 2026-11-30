@@ -79,3 +79,11 @@ ResNet34 (24k) と ConvNeXt-long (48k) の independent evidence U-Net artifact �
 fold1 base probability-map artifact (ConvNeXt-T 24k) を SHA 検証・統合し、fold1 tree 50,929 nodes と v2 scorer rows を構築した。pipeline は `--folds` 指定で leave-one-fold-out 3-fold crossfit をサポートする。fold1 には honest detector cache がないため、`det_*` を zero fill した場合と NaN missing にした場合を分けて評価した。zero fill は missing modality を detector non-hit と混同し、fold0/2 mean 0.46153 に悪化した。NaN missing では fold0 0.469060 / fold2 0.462840、mean 0.465950 で、同じ feature set の strict 2-fold control mean 0.463767 を +0.00218 上回った。detector を落とした control でも 3-fold は mean +0.00182 だったため、画像多様性の効果は正だが小さい。
 
 cnxL+R34 winner exact redraw では fold0 **0.471069** / fold2 **0.467364**、mean **0.469216**。従来 best mean 0.468459 をわずかに上回る一方、fold0改善・fold2悪化で fold-stable ではない。leaves15 は悪化、inner tau も fixed tau 結論を変えなかった。現時点ではこの構成を mean-best candidate とし、採用確定は保留する。fold1 test は detector evidence 欠損のため評価不能であり、full 3-fold OOF を主張しない。次は honest fold1 detector evidence の作成可否、並行 worktree の union-pool 3-fold integration、fold1 R34/cnxL artifact 完了後の independent evidence 再評価。
+
+### S3/S4 第六段結果: full-evidence 3-fold det-NaN を採用、mean redraw 0.47035
+
+fold1 の cnxL/R34 independent evidence と base view-component evidence を補完し、従来 leaf7 と同じ full 188-feature schemaで 3-fold det-NaN crossfit を再評価した。full-evidence baseline は raw PQ fold0 **0.467979** / fold2 **0.465705** で、2-fold leaf7 raw から両 foldで約 +0.003 改善した。cnxL/R34 independent evidence を scorer feature に追加する構成は baseline を超えず、独立 U-Net の有用性は redraw map に限定されることを再確認した。
+
+採用構成は **3-fold det-NaN full-evidence leaf7 scorer + fixed tau=0.25 + cnxL+R34 winner-exact redraw**。redraw 後 OOF PQ は fold0 **0.470929** / fold2 **0.469763**、mean **0.470346** で、旧採用 mean 0.468459 から両 fold改善の +0.00189。0.48 target との残差は約 **0.00965**。
+
+次の最優先 bottleneck は honest fold1 detector bank。prod は fold1 YOLO/refiner 重みが既存なので inference-only で作れる見込みだが、yolo26/sptal は fold1 mirror training が必要。並行 worktree の union-pool 3-fold integration は disk space 回復後に再開済みで、結果を待って統合判断する。

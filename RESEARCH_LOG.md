@@ -5750,3 +5750,17 @@ fold0 は band/r2/w0.5 が 0.4638 で最良、fold2 は band/r2/w0.5 0.4646 と 
 **winner exact redraw**: det-NaN 3-fold scores を cnxL+R34 平均 map・tau0.25・radius2 で redraw すると、fold0 **0.471069** / fold2 **0.467364**、mean **0.469216**。従来採用 best mean 0.468459 から +0.00076 で数値上は新しい mean-best だが、fold0では +0.00276、fold2では -0.00124 と符号が揃わない。したがってこれは「採用確定」ではなく、fold1 detector evidence または union/independent evidence 統合後に再検証すべき有力候補と位置づける。成果物: `s3_3fold_detnan_results.json`, `s4_redraw_3fold_detnan_cnxl_r34.json` (いずれも `C:/work/solar_counterfactual`)。
 
 **次の bottleneck**: fold1 detector bank がないことが full 3-fold OOF の直接評価を妨げている。NaN missing で fold1 rows を弱い証拠として使う方法は有効だが、winner の full evidence 再現には honest fold1 detector cache が必要。並行 worktree の union-pool 3-fold integration と、fold1 R34/cnxL artifact 完了後の independent evidence 再評価を優先する。
+
+## 2026-12-01 — full-evidence 3-fold det-NaN scorer を採用: mean redraw 0.47035、両 fold で改善
+
+**fold1 independent/view evidence の補完**: fold1 の cnxL/R34 independent U-Net evidence をそれぞれ 50,929 rows 抽出し、既存 fold0/2 evidence と結合して 149,569 rows の 3-fold feature table を作った (`s3_cnxl_map_features_3fold.pkl`, `s3_r34_map_features_v2_3fold.pkl`)。base model の per-view connected-component stability も fold1 に抽出した。現行スクリプトは新しい inside-support 列を返すが、既存 fold0/2 table と schema が異なるため、採用比較では従来 39 列の common schema に揃えた (`s3_view_component_features_3fold.pkl`)。
+
+**full-evidence scorer 比較 (fixed tau=0.25, leaf7, det-NaN 3-fold)**: view-component evidence を含む full 188-feature baseline は raw PQ fold0 **0.467979** / fold2 **0.465705**、mean **0.466842**。従来の 2-fold leaf7 raw (fold0 0.464909 / fold2 0.463031) から両 foldで約 +0.003 改善し、画像多様性の効果は full evidence でも fold-stable だった。一方、cnxL independent evidence 追加は fold0 0.4671 / fold2 0.4668、R34+cnxL full 追加は fold0 0.4663 / fold2 0.4651 で、baseline を超えなかった。独立 U-Net evidence は redraw map としては有効だが、scorer feature としては現時点で不採用という結論を再確認した。
+
+**採用更新**: full-evidence 3-fold det-NaN scorer (`s3_3fold_detnan_vc_scores.pkl`) を cnxL+R34 winner-exact redraw map・tau0.25・radius2 で後処理すると、fold0 **0.470929** / fold2 **0.469763**、mean **0.470346**。旧採用 mean 0.468459 から +0.00189 で、fold0 +0.00262・fold2 +0.00116 と両 foldで改善した。したがってこの構成を新しい採用 best とする。0.48 target との残差は約 **0.00965**。成果物: `s3_3fold_detnan_vc_results.json`, `s4_redraw_3fold_detnan_vc_cnxl_r34.json` (いずれも `C:/work/solar_counterfactual`)。
+
+**fold1 PQ の注意**: fold1 test PQ は detector evidence 欠損の distribution artifact であり、引き続き評価不能として扱う。fold1 rows は fold0/2 を評価するときの追加学習証拠としてのみ使う。
+
+**並行 integration**: foreign worktree の `s11_fold1_integration.py` は以前 Errno 28 で停止していたが、C:/G: 双方に 80GB 以上の空きを確認し、同一 `devin` owner・非稼働を確認したうえで再開した。結果はまだ出ていない。
+
+**detector-bank feasibility**: prod detector については honest fold1 YOLO 重み `runs/yolo_fold_1/weights/best.pt` と fold1 refiner `artifacts/mediseg_edgeattnet_refiner_fold1_resume.pt` が既に存在するため、fold1 cache は inference-only で作成できる見込み。一方、yolo26/sptal の fold1 honest 重みは存在せず、v121/v134 recipe の fold1 mirror 学習が必要。概算では yolo26 約3.5h + sptal 約2.25h の L4 学習で、キャッシュ inference を含めても 20 units 未満と見込まれる。これが残り 0.00965 を埋める最優先 structural improvement である。
