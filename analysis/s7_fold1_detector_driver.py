@@ -126,6 +126,7 @@ def main() -> int:
     parser.add_argument("--staging", type=Path, default=None)
     parser.add_argument("--checkpoint-interval", type=int, default=1800)
     parser.add_argument("--reuse-session", action="store_true")
+    parser.add_argument("--resume-checkpoint", type=Path, default=None)
     args = parser.parse_args()
     detail = DETAILS[args.det]
     if args.package is None:
@@ -157,6 +158,14 @@ def main() -> int:
         session_ready = True
         upload_chunked(args.package, session)
         run([COLAB, "upload", Path.home() / ".kaggle" / "kaggle.json", "/content/kaggle.json", "-s", session])
+        if args.resume_checkpoint is not None:
+            mkdir_script = staging / "s7_mkdir_resume.py"
+            remote_parent = str(Path(detail["remote_last"]).parent).replace("\\", "/")
+            mkdir_script.write_text(f'from pathlib import Path\\nPath("{remote_parent}").mkdir(parents=True, exist_ok=True)\\nprint("resume dir ready")\\n', encoding="utf-8")
+            run([COLAB, "exec", "-s", session, "-f", mkdir_script])
+            run([COLAB, "upload", args.resume_checkpoint, detail["remote_last"], "-s", session])
+            receipt["resume_checkpoint"] = str(args.resume_checkpoint)
+            receipt["resume_checkpoint_sha256"] = sha256_file(args.resume_checkpoint)
         monitor = threading.Thread(
             target=checkpoint_monitor,
             args=(session, detail["remote_last"], staging / "periodic_checkpoints", stop_event, args.checkpoint_interval),

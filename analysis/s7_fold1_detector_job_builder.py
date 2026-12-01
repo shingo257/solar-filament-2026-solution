@@ -345,6 +345,32 @@ def patch_cell1(src: str, spec: dict) -> str:
     return src
 
 
+def patch_yolo26_resume(src: str) -> str:
+    """Add last.pt resume handling omitted from the v121 notebook cell."""
+    start = src.index("def train_arm(arm):")
+    end = len(src)
+    original = src[start:end]
+    if "resume" in original:
+        raise ValueError("v121 train_arm already has resume logic")
+    train_start = original.index("    YOLO(CFG.YOLO_MODEL).train(")
+    train_end = original.index("\n    stats[\"train_minutes\"]", train_start)
+    train_call = original[train_start:train_end]
+    resumed = (
+        original[:train_start]
+        + "    if last_path.exists() and not done_path.exists():\n"
+        + "        print(f\"{arm}: 中断 last.pt から resume {last_path}\")\n"
+        + "        YOLO(str(last_path)).train(resume=True)\n"
+        + "    else:\n"
+        + "    " + train_call.replace("\n    ", "\n        ")
+        + original[train_end:]
+    )
+    resumed = resumed.replace("    best_path, done_path = run_dir / \"weights\" / \"best.pt\", run_dir / \"TRAINING_COMPLETE\"",
+                              "    best_path, last_path, done_path = run_dir / \"weights\" / \"best.pt\", run_dir / \"weights\" / \"last.pt\", run_dir / \"TRAINING_COMPLETE\"")
+    if "last_path" not in resumed or "resume=True" not in resumed:
+        raise ValueError("failed to patch yolo26 resume logic")
+    return src[:start] + resumed + src[end:]
+
+
 def build_script(det: str, out: Path) -> Path:
     spec = SPECS[det]
     cells = cell_sources(ROOT / spec["notebook"])
@@ -353,7 +379,7 @@ def build_script(det: str, out: Path) -> Path:
         BOOTSTRAP.replace("__ULTRALYTICS__", spec["ultralytics"]),
         patch_cell1(cells[1], spec),
         cells[2],
-        cells[3],
+        patch_yolo26_resume(cells[3]) if det == "yolo26" else cells[3],
         cells[4],
         FINAL_CODE.replace("__TRAIN_SETUP__", spec["train_setup"])
         .replace("__DET__", det)
