@@ -77,7 +77,7 @@ def package_payload(dest: Path) -> None:
     print(f"packaged {dest} bytes={dest.stat().st_size}", flush=True)
 
 
-def upload_chunked(package: Path, session: str, chunk_bytes: int = 24 * 1024 * 1024, retries: int = 3) -> None:
+def upload_chunked(package: Path, session: str, chunk_bytes: int = 24 * 1024 * 1024, retries: int = 3, remote_prefix: str = "s7_payload.zip") -> None:
     chunk_dir = package.parent / f"{package.stem}_chunks"
     chunk_dir.mkdir(parents=True, exist_ok=True)
     chunks = []
@@ -93,7 +93,7 @@ def upload_chunked(package: Path, session: str, chunk_bytes: int = 24 * 1024 * 1
             index += 1
     print(f"uploading {package} as {len(chunks)} chunks", flush=True)
     for index, path in enumerate(chunks):
-        remote = f"/content/s7_payload.zip.part{index:03d}"
+        remote = f"/content/{remote_prefix}.part{index:03d}"
         for attempt in range(1, retries + 1):
             proc = run([COLAB, "upload", path, remote, "-s", session], check=False, capture=True)
             if proc.returncode == 0:
@@ -102,6 +102,34 @@ def upload_chunked(package: Path, session: str, chunk_bytes: int = 24 * 1024 * 1
             if attempt == retries:
                 raise RuntimeError(f"failed to upload chunk {index}")
         print(f"uploaded chunk {index + 1}/{len(chunks)}", flush=True)
+
+
+def upload_checkpoint(path: Path, session: str, remote_last: str, staging: Path, det: str) -> str:
+    expected = sha256_file(path)
+    prefix = f"s7_{det}_last.pt"
+    upload_chunked(path, session, remote_prefix=prefix)
+    remote_parent = str(Path(remote_last).parent).replace("\\", "/")
+    script = staging / f"s7_reassemble_{det}_last.py"
+    script.write_text(
+        "import hashlib, shutil\n"
+        "from pathlib import Path\n"
+        f"out = Path('{remote_last}')\n"
+        f"out.parent.mkdir(parents=True, exist_ok=True)\n"
+        f"parts = sorted(Path('/content').glob('{prefix}.part*'))\n"
+        "assert parts, 'checkpoint chunks missing'\n"
+        "h = hashlib.sha256()\n"
+        "with out.open('wb') as dst:\n"
+        "    for part in parts:\n"
+        "        data = part.read_bytes()\n"
+        "        h.update(data)\n"
+        "        dst.write(data)\n"
+        f"assert h.hexdigest() == '{expected}', h.hexdigest()\n"
+        "for part in parts: part.unlink()\n"
+        "print('checkpoint reassembled sha256', h.hexdigest(), 'bytes', out.stat().st_size)\n",
+        encoding="utf-8",
+    )
+    run([COLAB, "exec", "-s", session, "-f", script])
+    return expected
 
 
 def checkpoint_monitor(session: str, remote_last: str, out_dir: Path, stop: threading.Event, interval: int) -> None:
@@ -159,13 +187,10 @@ def main() -> int:
         upload_chunked(args.package, session)
         run([COLAB, "upload", Path.home() / ".kaggle" / "kaggle.json", "/content/kaggle.json", "-s", session])
         if args.resume_checkpoint is not None:
-            mkdir_script = staging / "s7_mkdir_resume.py"
-            remote_parent = str(Path(detail["remote_last"]).parent).replace("\\", "/")
-            mkdir_script.write_text(f'from pathlib import Path\\nPath("{remote_parent}").mkdir(parents=True, exist_ok=True)\\nprint("resume dir ready")\\n', encoding="utf-8")
-            run([COLAB, "exec", "-s", session, "-f", mkdir_script])
-            run([COLAB, "upload", args.resume_checkpoint, detail["remote_last"], "-s", session])
             receipt["resume_checkpoint"] = str(args.resume_checkpoint)
-            receipt["resume_checkpoint_sha256"] = sha256_file(args.resume_checkpoint)
+            receipt["resume_checkpoint_sha256"] = upload_checkpoint(
+                args.resume_checkpoint, session, detail["remote_last"], staging, args.det
+            )
         monitor = threading.Thread(
             target=checkpoint_monitor,
             args=(session, detail["remote_last"], staging / "periodic_checkpoints", stop_event, args.checkpoint_interval),
