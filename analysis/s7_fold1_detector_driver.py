@@ -77,7 +77,7 @@ def package_payload(dest: Path) -> None:
     print(f"packaged {dest} bytes={dest.stat().st_size}", flush=True)
 
 
-def upload_chunked(package: Path, session: str, chunk_bytes: int = 24 * 1024 * 1024, retries: int = 3, remote_prefix: str = "s7_payload.zip") -> None:
+def upload_chunked(package: Path, session: str, chunk_bytes: int = 8 * 1024 * 1024, retries: int = 3, remote_prefix: str = "s7_payload.zip") -> None:
     chunk_dir = package.parent / f"{package.stem}_chunks"
     chunk_dir.mkdir(parents=True, exist_ok=True)
     chunks = []

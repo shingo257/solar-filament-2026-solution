@@ -5774,3 +5774,26 @@ fold0 は band/r2/w0.5 が 0.4638 で最良、fold2 は band/r2/w0.5 0.4646 と 
 **partial detector evidence scorer**: fold1 の prod features を real evidence として patch し、yolo26/sptal と incomplete cross-family aggregate は NaN missing に保持した (`s3_tree_dataset_v2_3fold_prodf1_detnan.pkl`)。cross-detector interaction は missing family がある行で skipna=False の NaN になるよう修正した。full 188-feature leaf7 scorer (fixed tau=0.25) の raw PQ は fold0 **0.4660** / fold2 **0.4639**。cnxL+R34 redraw 後は fold0 **0.4696** / fold2 **0.4674**、mean **0.4685** で、採用 best mean **0.470346** を超えなかった。fold1 PQ 0.124 は train/test detector-evidence distribution mismatch の artifact であり評価値として使わない。
 
 **結論**: prod-only partial detector evidence は採用 line を改善しなかった。残り bottleneck はやはり yolo26/sptal を含む full honest fold1 detector bank であり、v121/v134 recipe の fold1 mirror training が必要という判断を維持する。なお初回 cache 生成は成功したが、手動 download 時の Git Bash path conversion (`/content` の誤変換) で download できず session を先に停止したため artifact を喪失し、同じ job を再実行した。driver 経由では download が stop 前に行われることを確認済み。
+
+## 2026-12-13 — s7 yolo26 fold1 mirror 完走 + full honest detector bank 3-fold 評価（fold1 崩壊解消）
+
+**s7 yolo26 fold1 mirror training resume 完了**: 12/3 に VM 消失で中断していた yolo26 fold1 mirror（v121 recipe、folds 0+2 学習・fold1 評価）を periodic-download 済み last.pt（epoch 47、sha256 `0aaa7f5e…`）から resume。T4 で epoch 48→70 を完走し、honest fold1 OOF cache を生成（236 images / 3,289 proposals）。成果物 sha256: best.pt `897d40eb…`、cache `dceb3bbe…`（共に manifest 照合済み、Drive `artifacts/fold1_detector_mirrors/` + `oof_caches/`）。これで **3 detector（prod/yolo26/sptal）× 3 fold の honest OOF detector bank が完備** — 12/1 付で「残り bottleneck」と記録した fold1 mirror 学習が全て揃った。sptal fold1 は 12/2 完走済み。
+
+**full-bank dataset**: `s3_patch_fold1_full_detector_bank.py` で fold1 の 50,929 rows に 3 detector 全証拠（per-family IoU/conf/hits + cross-family aggregate）を書き込み `s3_tree_dataset_v2_3fold_fullbank.pkl`（149,569 rows）を生成。detnan 版の fold1 NaN-missing workaround を real evidence で置き換えた形。
+
+**scorer 評価（cross-fit LightGBM + Tree-DP、fixed tau=0.25、leaf7/min60/lr0.05/record/seed3）**:
+
+| 構成 | fold0 | fold1 | fold2 |
+|---|---:|---:|---:|
+| fullbank base149 raw | 0.4638 | 0.4639 | 0.4640 |
+| fullbank +redraw(s1 probmap) | 0.4665 | 0.4672 | 0.4673 |
+| fullbank+vc 188feat raw | 0.4651 | 0.4630 | 0.4632/0.4645 |
+| **fullbank+vc +cnxlR34 redraw（winner-exact）** | **0.4689** | **0.4679** | **0.4667** |
+
+**解釈**:
+1. **fold1 崩壊は証拠欠損 artifact と確定** — full evidence で fold1 PQ 0.4679（他 fold と同水準）。det-NaN trick で fold1 rows を弱証拠として使い fold1 test を捨てる設計は、real evidence では不要かつ僅かに不利だった。
+2. **fold0/2 比較では detnan_vc 採用 line より -0.0025**（fold0/2 mean 0.4678 vs 0.4703）。real fold1 detector evidence は fold0/2 test を改善しなかった — 多様性の恩恵は小さく、採用 best 更新には至らず。ただし detnan 版の fold0/2 数値は「fold1 を評価不能にしたまま」の条件付きであり、**全 fold が統計的に valid な唯一の構成は fullbank であり、その uniform ~0.468 が本パイプラインの honest 実力**と記録する。
+3. **consensus ルール基底（~0.448）比では +0.019** — detector-instance 単位の反実仮想実験（LightGBM 0.4286 < consensus 0.4485）は陰性だったが、**component-tree node + probmap + full detector-bank 特徴では learned selection が一貫して有効**。勝者（Mirbahar 型: 確率マップ成分木ノード採点 + Tree-DP）の設計が我々のデータ上でも方向として正しいことを定量裏付け。回収量は oracle gap +0.128 のうち ~15% 程度。
+4. 残差: fullbank 0.468 vs oracle 天井 0.586 → まだ ~0.12 の選択ギャップが残る（勝者が示すように seed 平均・16-view 推論・リッチな semantic 特徴が必要な領域）。
+
+成果物: `s3_tree_dataset_v2_3fold_fullbank.pkl`、`s3_3fold_fullbank_l7_results.json`/`scores.pkl`、`s3_3fold_fullbank_vc_results.json`/`scores.pkl`、`s4_redraw_3fold_fullbank_l7.json`、`s4_redraw_3fold_fullbank_vc_cnxl_r34.json`（いずれも `C:/work/solar_counterfactual`）、Drive manifest/receipt `artifacts/fold1_detector_mirrors/yolo26_fold1_*`。
