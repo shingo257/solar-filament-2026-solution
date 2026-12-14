@@ -108,7 +108,7 @@ def redraw_variant(mask: np.ndarray, probability: np.ndarray, labels: np.ndarray
     p = shifted(np.ascontiguousarray(probability[y0:y1, x0:x1], dtype=np.float32) / 255.0, dy)
     area = float(m.sum())
     if area_mode == "component":
-        ids, counts = np.unique(labels[y0:y1, x0:x1][m], return_counts=True)
+        ids, counts = np.unique(labels[y0:y1, x0:x1][m.astype(bool)], return_counts=True)
         keep = ids > 0
         if keep.any():
             component_id = int(ids[keep][np.argmax(counts[keep])])
