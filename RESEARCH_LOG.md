@@ -5512,3 +5512,288 @@ testset のラベル付き公開は未実施 — 引き続き待ち。
 `eval_learned_selection.py` を `analysis/cf_*.py` としてリポジトリに収録。
 データセットキャッシュ (8,737 クラスタ) は `C:/work/solar_counterfactual/` に
 残るが、v140 oof cache から再生成可能。
+
+
+## 2026-11-29 — スコア改善キャンペーン S1: 確率マップ U-Net 学習と固定閾値診断
+
+**実行**: `analysis/s1_probmap_runner.py` を Colab L4 (`s1probmap`) で実行し、
+fold0/fold2 について ConvNeXt-T encoder + U-Net (fg/spine 2ch、winner `train_unet.py` 準拠)
+を各 24,000 step 学習した。学習は両 fold とも完了し、D4 8 view ごとの
+2048x2048 推論 cache を作成した。bootstrap 全体 3.073 h、実測消費 7.12 units、
+実行後残高 196.83 units。artifact:
+
+- tar bytes 1,649,930,240 / sha256 `3d50acc5079d34824bc3d32eacbbf47ebd962bfa60c8a4bbafef21406954e548`
+- fold0 EMA sha256 `77cf68eb9a6ea0eb8d996ed79c19004b9322f261389eda9673802102ea99c822`
+- fold2 EMA sha256 `85dab490d321634901bda12e7d032c392a845b44e51116335803cc783da4a446`
+- 展開先: `G:/マイドライブ/solar_filament_v30/artifacts/s1_probmap/extracted/s1_output`
+
+**固定閾値 PQ (既定 min_area=20)**: fold0 best 0.3946 @ p=0.5、
+fold2 best 0.3867 @ p=0.7。キャンペーン文面の lower gate 0.42 を
+この既定設定では下回る。ただし SQ/RQ 分解では SQ は 0.683-0.685 と健全で、
+低下の主因は形状ではなく recognition (FP 過多) であった。
+
+| fold | p | PQ | SQ | RQ | TP | FP | FN |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0.5 | 0.3946 | 0.6830 | 0.5777 | 2041 | 2276 | 708 |
+| 2 | 0.7 | 0.3867 | 0.6852 | 0.5644 | 2024 | 2363 | 761 |
+
+**面積フィルタ感度**: min_area を大きくすると単調に改善し、
+p=0.5/min_area=400 で fold0 0.4277・fold2 0.4217、p=0.7/min_area=400 でも
+fold0 0.4216・fold2 0.4241。ただし学習 GT の 9.45% は area<400 なので、
+これは最終運用ではなく「小さい FP が多い」ことの診断証拠として扱う。
+min_area=400 は post-hoc な評価 fold 上の掃引値であり、honest な閾値選択ではない。
+
+**誤差構造 (p=0.5, min_area=20)**: hit した GT の fragmentation は 1.5-1.8%、
+hit した prediction の merging は 0.3% と小さい。つまり固定閾値 connected components の
+主問題は touching filament の merge/split ではなく、追加成分の多さと boundary near-miss。
+fold0 では GT best-IoU が >0.5: 2041、0.3-0.5: 393、0.1-0.3: 138、<=0.1: 177。
+prediction best-IoU は >0.5: 2041、0.3-0.5: 398、0.1-0.3: 287、<=0.1: 1591。
+fold2 も同傾向。FP の中央面積は 532-573 px と小さいが微小ノイズではない。
+
+**oracle/ceiling**: 同じ p=0.5 成分集合から FP を全部取り除けた場合の
+no-FP upper bound は fold0 0.5820・fold2 0.5785。成分木による段階候補を
+追加する前でも、選択問題としての headroom は大きい。一方、GT soft target 自体を
+connected components にした理想 semantic ceiling は mean>=0.5 で fold0 0.7830・fold2 0.7810
+(SQ 0.885-0.889)。したがって確率マップ学習の理想上限は高いが、現行の fixed-threshold
+全成分提出は selection 層がないために大きく損なわれている。
+
+**判定**: 学習・前処理の即時やり直しはしない。根拠は (1) 学習設定が winner の
+`prep_cache.py`/`train_unet.py` と一致、(2) D4 cache は mean 再構成誤差 <=0.00344、
+view-vs-fused Dice がおおむね 0.95 前後で inverse transform の破綻なし、(3) SQ が
+winner 最終 redraw 後の mean IoU 0.691 に近い、(4) 主損失は S2/S3 が扱う selection/recognition。
+キャンペーン文面の 0.42 gate は min_area=400 付近でかろうじて達するが、
+既定 min_area=20 では未達なので「無条件 pass」ではなく、S2 の tree-node oracle で
+プール品質を検証する条件付き継続とする。
+
+**評価器修正**: `analysis/eval_private_testset.py` の compressed-RLE IoU 行列は
+行/列が逆で FP/FN 表示が入れ替わっていた。PQ 自体は FP+FN の対称性で不変だが、
+診断値は誤るため `.T` を追加し、`tests/test_eval_private_testset.py` で固定した
+(commit `d5a6a6c8`)。
+
+## 2026-11-29 — キャンペーン S2: 確率マップ成分木の oracle ゲート通過
+
+**実装**: `analysis/s2_tree_builder.py` が S1 の view cache から CPU-only で
+superlevel component tree を構築し、ノードごとに crop-mask 由来の compressed RLE と
+内在特徴 (area/log_area/bbox/aspect/extent/centroid/mean_p/peak/mass/persistence/
+subtree/descendant/children) を gzip pickle shard として保存する。2048x2048 dense mask を
+ノードごとに複製しないため、`solar_filament/pipeline/rle.py` に crop→full-canvas の
+sparse RLE encoder (`crop_rle_counts`, `encode_crop_mask`) を追加した。
+`analysis/s2_tree_oracle.py` は勝者 scorer と同じ target 規約
+(record ごとに best IoU>0.5 のみ残し、その record 平均) で oracle utility を計算し、
+厳密 tree-DP (`sum(target-tau)`) で antichain を選択する。
+
+**初期構成の不合格からの修正**: まず levels 0.10-0.80・merge_ratio=0.98・
+raw mean best-IoU target で測ると oracle PQ は fold0 0.5615 / fold2 0.5651 に留まり、
+detector-pool oracle 0.586 を下回った。分解すると、(1) merge_ratio=0.98 が
+近重複ノードを oracle 候補から落とし、(2) 0.05/0.85/0.90 レベルの欠如が小さな
+形状差を消し、(3) raw mean target は record ごとの hit/miss コストを表さず、
+(4) tau=0 の oracle は official PQ の record 単位 FP コストを無視して弱い候補まで
+選びすぎる、ことが分かった。したがって canonical pool を levels 0.05-0.90 step0.05、
+merge_ratio=1.0 (重複保持) に変更し、target を勝者式に修正した。
+
+**canonical S2 pool**: `C:/work/solar_counterfactual/s2_probmap_tree_dense/`。
+471 画像・98,640 nodes・fold0 48,029 / fold2 50,611 nodes。構築は CPU 4 worker で
+約 213 秒。GT coverage (いずれかのノードが IoU>0.5) は fold0 84.06% / fold2 84.08% で、
+detector pool の 84.6-85.0% とほぼ同水準。best node IoU mean は 0.6405/0.6426。
+
+| fold | tau | oracle PQ | SQ | RQ | TP | FP | FN | predictions |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0.25 | 0.5883 | 0.7011 | 0.8391 | 2211 | 310 | 538 | 1543 |
+| 0 | **0.30** | **0.5897** | 0.7016 | 0.8405 | 2150 | 217 | 599 | 1482 |
+| 2 | 0.25 | 0.5896 | 0.7021 | 0.8398 | 2235 | 303 | 550 | 1552 |
+| 2 | **0.30** | **0.5910** | 0.7026 | 0.8413 | 2173 | 208 | 612 | 1490 |
+
+**S2 ゲート判定: PASS (狭いが両 fold で detector-pool oracle 0.586 を上回る)**。
+固定 tau=0.25 でも 0.5883/0.5896、best tau=0.30 でも 0.5897/0.5910 であり、
+単一の運良い tau ではない。tau=0 の utility-positive-only oracle でも 0.5816/0.5825 と
+detector pool に近い。なおこの値はあくまでラベルを使った pool ceiling であり、
+deployable score ではない。S3 の課題はこの天井を特徴ベースの cross-fit で回収すること。
+
+**miss 構造**: coverage から漏れる GT は fold0 88 / fold2 91 rows で、その多くは
+zero-overlap (81/84)。これらの GT 内 foreground max は中央値 0.008-0.010、p90 でも
+0.028-0.039 にすぎず、0.05 より低い threshold を足してもほぼ回収できない。
+spine channel はやや高い (max 中央値 0.051-0.063) が単独では弱い。したがって残りの
+coverage gap は threshold 設定ではなく、微弱フィラメントに対する semantic map の
+感度限界である。S3 では無理に recall を追うより、既に 84% ある coverage の選択精度を
+上げる方が期待値は大きい。
+
+**検証**: `tests/test_rle_sparse.py` (sparse crop RLE が dense official codec/pycocotoolsと一致)、
+`tests/test_s2_tree_oracle.py` (record ごと 0.5 以下を zero 化して平均する target 規約、
+nested candidate の tau 動作)、既存 `tests/test_component_tree.py` を含め 15 tests pass。
+
+## 2026-11-29 — キャンペーン S3 第一段: tree-node scorer が consensus baseline を上回る
+
+**データセット**: `analysis/s3_build_tree_dataset.py` が canonical S2 pool 98,640 nodes から
+85 列の行を構築した。特徴は tree 内在 (level/area/aspect/extent/mass/persistence/depth/children)、
+D4 8-view foreground/spine 統計、v140 honest detector (prod/yolo26/sptal) との IoU/coverage/confidence、
+局所 intensity contrast。target は勝者式 (record ごと best IoU>0.5 のみ残して平均)。
+構築は CPU 8 worker で 480 秒。detector cache key は `.jpeg` 付きなので stem 両方を解決する。
+sanity: detector 非零 overlap 90.4%、全数値 finite、単変量相関は mean_p 0.394・detector max IoU 0.512・
+view-min foreground 0.470。
+
+**cross-fit scorer**: `analysis/s3_eval_tree_scorer.py`。Guillaume 準拠に近い
+LightGBM regression (3 seeds、num_leaves=15、min_data=60、300 rounds、record 数で sample weight)
+を fold0/fold2 相互 cross-fit し、厳密 tree-DP で選択した。held-out score-target 相関は
+fold0 Pearson/Spearman 0.684/0.685、fold2 0.713/0.705 — S3 gate の 0.6+ を両 foldで通過。
+
+| test fold | tau | OOF PQ | SQ | RQ | TP | FP | FN |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 0.25 | **0.4623** | 0.6872 | 0.6727 | 1835 | 874 | 912 |
+| 2 | 0.25 | **0.4609** | 0.6901 | 0.6679 | 1816 | 839 | 967 |
+
+比較: 既存 detector consensus baseline は約 0.448、fixed-threshold S1 は 0.39-0.43、
+S2 oracle は約 0.59。したがって learned tree-node scorer は baseline を +0.013 改善し、
+キャンペーンで初めて「特徴基盤を作れば選択学習が効く」ことを実証した。一方で train fold
+in-sample で選んだ tau=0.35 は 0.453-0.459 に悪化したため、現時点の採用値は固定 tau=0.25。
+今後は inner cross-fit による honest tau 選択が必要。目標 0.48 との差は約 0.018。
+主な不足は RQ (0.67 vs oracle 0.84) であり、SQ は 0.69 と既に winner final mean IoU 0.691 に近い。
+つまり次の bottleneck は boundary よりも candidate ranking/FP 抑制である。
+
+**S3 feature ablation**: `--drop-regex` を evaluator に追加し、feature group の寄与を測定した。
+global/position 系 (`image_*`, `bbox_*`, `centroid_*`, `cent_r`) を落としても平均 PQ はほぼ不変
+(fold0/2 fixed tau=0.25 で 0.4612/0.4622) で、これらは split-importance が高い割に性能上の必須特徴ではない。
+detector evidence を落とすと相関が 0.616/0.655、PQ が 0.4433/0.4402 まで低下し、約 -0.02 PQ の最大寄与を持つ。
+view evidence を落としても相関は 0.683/0.711、PQ は 0.4580/0.4615 とほぼ維持されるため、現行の
+view 集約特徴は mean probability/detector evidence に対する追加情報が小さい。次の特徴改善は
+単純な view mean ではなく、winner のような競合・形状モーメント・view 間 mask stability 相当を狙うべきである。
+
+## 2026-11-29 — S3/S4 第二段: shell 特徴は微増、two-head は非一貫、boundary redraw は饱和
+
+**S3 v2 scorer の確定値**: v2 feature dataset (`s3_tree_dataset_v2.pkl`, 139 列) に対する
+cross-fit LightGBM + 厳密 tree-DP は fold0 PQ 0.4600 / fold2 0.4624 (fixed tau=0.25)。
+held-out score-target correlation は 0.690/0.716。tree oracle 約0.59 との差はほぼ RQ
+(0.67 vs 0.84) であり、SQ は 0.69 で winner redraw 後の水準に近い。
+
+**two-head scoring (negative-ish)**: existence classifier × positive-IoU regressor を実装し、
+同じ inner cross-fit tau 選択で評価した。fold0 は train-tuned tau=0.30で 0.4642 まで改善したが、
+fold2 は 0.4602 に低下し、平均では baseline の約0.4612 から 0.4622 止まり。correlation は
+0.692/0.717 と微増する一方で、fold 間で効果の符号が不安定なため現時点では採用しない。
+成果物: `C:/work/solar_counterfactual/s3_twohead_results.json`。
+
+**parent/child shell mass 特徴 (small positive)**: component tree の nested 性質から、
+parent/child に移ったとき追加・除去される shell 領域の foreground probability mass を
+mask decode なしで厳密に計算する特徴 (`parent_shell_*`, `childmax_shell_*`, `children_shell_*`) を
+evaluator 側で追加した。単変量相関は parent shell contrast 0.294、child shell contrast 0.268。
+149 features での cross-fit は correlation 0.691/0.716、PQ 0.4622/0.4624。
+positive-only correlation は 0.411/0.440。fold0 で +0.002 程度の微増だが、支配的な bottleneck は
+依然として正しい node scale の識別である。成果物: `C:/work/solar_counterfactual/s3_shell_results.json`。
+
+**S4 redraw full/grid evaluation**: learned S3 selection に winner 式 boundary redraw
+(半径2、area blend 0.5、dy=-0.25) を適用すると、v2 baseline で fold0 0.4627 / fold2 0.4657
+(raw 0.4600/0.4624)。SQ は 0.690/0.693 へ改善する一方、TP 増加は 3-5 件だけで、
+PQ 改善の大部分は IoU 上昇であり near-miss FP の救出はほとんどない。
+radius 2/4/6、area weight 0.5/1.0、band 内面積と connected-component 面積の比較 grid では、
+fold0 は band/r2/w0.5 が 0.4638 で最良、fold2 は band/r2/w0.5 0.4646 と comp/r4/w1.0 0.4647 が同程度。
+半径拡大や component-area 解釈は追加改善しなかった。成果物:
+`analysis/s4_redraw_results.json`、`analysis/s4_redraw_grid_results.json`。
+
+**結論**: boundary redraw は +0.002-0.003 の確実な improvement だが既に饱和している。
+0.48 に必要な残り約0.015 は candidate recognition/scale ranking から取る必要がある。
+特に positive-only correlation が 0.41-0.44 に留まるため、同じ物体の nested node のうち
+どの scale が正しいかを識別する独立 evidence が次の主戦場である。
+
+**view-component stability 特徴 (mixed, small net positive)**: 各 D4 view の fg>0.5 connected component と候補 mask の IoU/coverage/area-ratio、および view ごとの ring probability を抽出した (`analysis/s3_augment_view_components.py`, 98,640 rows, 642 s)。目的は view mean ではなく「各 augmentation で同じ物体インスタンスが出るか」を測る winner 型 evidence。単変量では `vc_iou_min` が正、`vc_iou_std/drop` が負に相関し、期待どおりの方向性を持つ。188 features の cross-fit は correlation 0.691/0.718、positive-only 0.412/0.443。PQ は fold0 0.4651 に改善したが fold2 は 0.4606-0.4611 に低下し、fold 間で不安定。既定 redraw 適用では fold0 0.4674 / fold2 0.4633 (mean 0.4654) で、現行 best だが 0.48 には約0.015 不足する。view instability は有効な一方、同じ S1 model の D4 view だけでは独立 evidence として不足である。
+
+## 2026-11-30 — S3 hyperparameter/weighting sweep: leaves7 is fold-stable, redraw best mean 0.4671
+
+**目的**: view-component 特徴込み 188 features に対し、seed noise・LightGBM capacity・target/weighting が bottleneck かを切り分ける。評価は従来どおり fold0/fold2 cross-fit、tau は outer test fold を見ない inner half cross-fit で選択し、比較は fixed tau=0.25 でも行う。
+
+**capacity sweep (negative for larger models)**: num_leaves=31 は fold0 train inner score をわずかに上げるが fold2 test PQ を 0.457-0.459 に落とし、min_child_samples=20 や lr=0.03 でも回復しない。num_leaves=15/min100 は mean 0.4624、num_leaves=7/min60 は mean 0.4640。inner train の平均も leaves7 が最良 (fold0 0.4699 / fold2 0.4597) であり、test fold だけでなく train-only の選択基準でも leaves7 が支持された。leaves5 は test fold0 0.4667 だが inner train mean が leaves7 より低く、campaign-level の test overfitting を避けて採用しない。
+
+**target/weighting ablation (negative)**: raw mean best-IoU target は hard winner-style target より明確に悪く、mean PQ 0.4552 (fold0 0.4587 / fold2 0.4516)。official PQ の hit/miss コストを表す hard target が正しい。record-count weighting を uniform にすると mean 0.4611、invsqrt(node count) では mean 0.4634 で、いずれも record weighting baseline mean 0.4640 を改善しない。seed count を 3 から 10 に増やしても mean 0.4634 で、seed averaging 不足は主要 bottleneck ではない。
+
+**採用 scorer と redraw**: leaves7/min60/lr0.05/seed3 を採用した。raw tree-DP は redraw script 基準で fold0 0.4647 / fold2 0.4629、winner-style redraw 後は **fold0 0.4667 / fold2 0.4676、mean 0.4671**。従来 best (leaves15 + vc, redraw mean 0.4654) から +0.0017、かつ fold 間差が小さい。0.48 target との残差は約 0.013。成果物: `analysis/s3_leaves7_results.json`, `analysis/s4_redraw_leaves7.json`。
+
+**error analysis**: 現在の selected target-zero node の `raw_mean_target` 中央値は fold0 0.136 / fold2 0.179 で、約半分は GT overlap のほぼ無い clear false positive。一方で raw 0.4-0.5 の near-miss は detector evidence・view stability が高く、単なる recognition ではなく nested scale/boundary の難例である。同じ S1 model の D4 view stability は positive/zero の mean separation が小さく (例: `vc_iou_min` 0.848 vs 0.753 だが clear false 内では差が小さい)、独立な evidence model が必要という仮説を補強する。
+
+**infrastructure**: `analysis/s3_augment_view_components.py` を artifact root/channel/threshold/prefix 指定可能にし、独立 U-Net cache から同じ instance-stability 特徴を抽出できるようにした。`analysis/s4_redraw_eval.py` は secondary artifact の mean foreground を平均して redraw できる。`analysis/s1_inspect_artifact.py` は artifact prefix 任意化に加え、view cache shape・mean=recomputed mean(views)・foreground support の検証を行う。
+
+## 2026-11-30 — independent U-Net evidence: exact redraw は微増、evidence scorer は現時点で不採用
+
+**artifact と検証**: ResNet34 evidence U-Net (`s1_output_r34`, 24k steps) と ConvNeXt-long evidence U-Net (`s1_output_cnxl`, 48k steps) の fold0/fold2 view cache を SHA/byte 検証済み artifact から利用した。`s1_inspect_artifact.py` の validation bug を修正した。従来は quantized uint8 `views` を再度 255 倍して mean を再計算していたため正常 artifact が mismatch 扱いになっていたが、修正後は両 artifact とも rounding 差のみ (max diff 1) だった。
+
+**winner exact redraw map (採用候補)**: 既存 leaf7 scorer の選択は変えず、redraw probability map だけを winner exact と同じ cnxL+R34 平均へ変更した。固定 tau=0.25・radius2・min-painted-area100 の redraw で、fold0 **0.468310** / fold2 **0.468608**、mean **0.468459**。従来 best (base S1 map redraw) の fold0 0.466675 / fold2 0.467607、mean 0.467141 から両 foldで改善し、mean +0.00132。0.48 target との残差は約 0.01154。redraw は依然として主に SQ を改善するが、TP も fold0 1814→1821、fold2 1801→1805 に増えた。成果物: `C:/work/solar_counterfactual/s4_redraw_leaves7_cnxl_r34.json`。
+
+**independent evidence extraction**: `analysis/s3_augment_map_features.py` を追加し、各 independent U-Net cache から winner-style foreground/spine map block に加えて simple map statistics と D4 cross-view stability statistics を抽出した。cnxL/R34 とも 98,640 rows・44列・NaN なし。抽出はメモリ最適化 (view cache の不要 copy 除去、full-image nonzero 回避) 後に安定した。成果物: `s3_cnxl_map_features.pkl`・`s3_r34_map_features_v2.pkl` (いずれも `C:/work/solar_counterfactual`)。
+
+**evidence scorer (mixed/negative)**: leaf7/min60/lr0.05/seed3・fixed tau=0.25 で評価した。cnxL evidence 単独は raw PQ fold0 0.4659 / fold2 0.4637、cnxL+R34 redraw 後は fold0 0.468800 / fold2 0.467864、mean 0.468332。R34+cnxL map evidence は redraw mean 0.468272、cross-view まで含む full evidence は redraw mean 0.467993。いずれも同じ redraw map を使う baseline mean 0.468459 を超えず、fold 間の符号も一貫しない。feature importance 上位は引き続き detector-consensus interaction (`det_iouconf_*`, `det_prod_best_conf_iou50`) で、independent U-Net 特徴は上位に入らなかった。leaf15 は fold0 0.4633 / fold2 0.4624 と leaf7 より悪く、capacity 不足はこの失敗の主因ではない。
+
+| scorer evidence | redraw fold0 | redraw fold2 | mean |
+|---|---:|---:|---:|
+| baseline leaf7, cnxL+R34 redraw | **0.468310** | **0.468608** | **0.468459** |
+| + cnxL evidence | 0.468800 | 0.467864 | 0.468332 |
+| + R34/cnxL map evidence | 0.468206 | 0.468338 | 0.468272 |
+| + R34/cnxL full evidence | 0.467636 | 0.468351 | 0.467993 |
+
+**解釈**: independent U-Net は redraw map としては有効だが、同じ情報を scorer feature として追加しても現行 2-fold crossfit では安定した識別力向上にならなかった。これは並行 union-pool 側の feature ablation (detector-bank evidence がいると U-Net evidence 追加で correlation が伸びない) と整合する。次の bottleneck は feature 追加自体より、scorer 学習画像数不足 (fold0/fold2 だけでは train 約235画像) と candidate union/detector-bank evidence の再現である可能性が高い。fold1 evidence による leave-one-fold-out 3-fold crossfit を最優先とする。
+
+**検証**: `tests/test_rle_sparse.py`・`tests/test_s2_tree_oracle.py`・`tests/test_eval_private_testset.py` で 5 tests pass。成果物 JSON は `C:/work/solar_counterfactual/`、Colab artifact は Drive 側に保存。ローカルの重い評価 job は残っていない。fold1 evidence 用の Colab 学習は継続中。
+
+## 2026-11-30 — fold1 base map / 3-fold crossfit: missing-detector NaN で mean redraw 0.46922、ただし fold-stable ではない
+
+**fold1 base artifact**: ConvNeXt-T 24k の fold1 artifact `s1_output_cnxf1.tar` を SHA256 検証 (`38c66110...77acf`) し、fold1 view cache 236枚を base cache に統合した。fixed-threshold PQ@0.5 は fold1 で 0.38193 (fold0/2 と同程度)。sample validation は shape 正常、mean=recomputed view mean との差は rounding のみ (max diff 1)。fold1 の dense component tree 236枚・50,929 nodes を構築し、tree pool は 707枚・149,569 nodes になった。
+
+**3-fold infrastructure**: `s2_tree_builder` / `s3_build_tree_dataset` / `s3_eval_tree_scorer` / `s3_augment_*` / `s4_redraw_eval` / `s1_inspect_artifact` を `--folds` 指定に対応させた。scorer は leave-one-fold-out (test fold 以外すべてで学習) をサポートし、inner tau selection は複数 train fold の official PQ を micro aggregate する。fold1 用 v2 dataset を構築して既存 fold0/2 rows と merge し、149,569 rows の `s3_tree_dataset_v2_3fold.pkl` を作った。
+
+**detector evidence missingness が本質的**: v140 detector bank の honest OOF cache は fold0/2 にしかない。fold1 の `det_*` を 0 で埋めると missing ではなく「detector non-hit」として学習され、fold1 test がほぼ全滅するだけでなく fold0/2 にも悪影響だった。そこで fold1 の `det_*` を NaN missing にした `s3_tree_dataset_v2_3fold_detnan.pkl` を作り、LightGBM の missing handling に任せた。fold1 の detector evidence がない限り fold1 PQ 自体は評価できないため、以下の full-feature 比較は fold0/2 のみを見る。
+
+| scorer / evidence | raw fold0 | raw fold2 | mean 0/2 |
+|---|---:|---:|---:|
+| 2-fold, no detector | 0.452088 | 0.450870 | 0.451479 |
+| 3-fold, no detector | **0.456692** | 0.449903 | **0.453298** |
+| 2-fold, full base evidence (strict control) | 0.462516 | 0.465018 | 0.463767 |
+| 3-fold, fold1 det zero | 0.463930 | 0.459121 | 0.461526 |
+| 3-fold, fold1 det NaN | **0.469060** | 0.462840 | **0.465950** |
+
+**解釈**: detector evidence を除いた controlled comparison では、学習画像数の増加は mean +0.00182 だが fold0改善・fold2微悪化で効果は小さい。full evidence でも det NaN 3-fold は strict 2-fold control より mean +0.00218 だが、改善は fold0 (+0.00654) に集中し fold2 は -0.00218。画像多様性は有用そうだが、現時点では fold-stable な大幅改善ではない。leaves15 は mean 0.46531 で leaves7 (0.46595) を超えず、データ増加後も leaf7 が残った。inner cross-fit tau は fold0 tau0.30・fold2 tau0.25 を選んだが、raw 差は小さく fixed tau 結論を変えない。
+
+**winner exact redraw**: det-NaN 3-fold scores を cnxL+R34 平均 map・tau0.25・radius2 で redraw すると、fold0 **0.471069** / fold2 **0.467364**、mean **0.469216**。従来採用 best mean 0.468459 から +0.00076 で数値上は新しい mean-best だが、fold0では +0.00276、fold2では -0.00124 と符号が揃わない。したがってこれは「採用確定」ではなく、fold1 detector evidence または union/independent evidence 統合後に再検証すべき有力候補と位置づける。成果物: `s3_3fold_detnan_results.json`, `s4_redraw_3fold_detnan_cnxl_r34.json` (いずれも `C:/work/solar_counterfactual`)。
+
+**次の bottleneck**: fold1 detector bank がないことが full 3-fold OOF の直接評価を妨げている。NaN missing で fold1 rows を弱い証拠として使う方法は有効だが、winner の full evidence 再現には honest fold1 detector cache が必要。並行 worktree の union-pool 3-fold integration と、fold1 R34/cnxL artifact 完了後の independent evidence 再評価を優先する。
+
+## 2026-12-01 — full-evidence 3-fold det-NaN scorer を採用: mean redraw 0.47035、両 fold で改善
+
+**fold1 independent/view evidence の補完**: fold1 の cnxL/R34 independent U-Net evidence をそれぞれ 50,929 rows 抽出し、既存 fold0/2 evidence と結合して 149,569 rows の 3-fold feature table を作った (`s3_cnxl_map_features_3fold.pkl`, `s3_r34_map_features_v2_3fold.pkl`)。base model の per-view connected-component stability も fold1 に抽出した。現行スクリプトは新しい inside-support 列を返すが、既存 fold0/2 table と schema が異なるため、採用比較では従来 39 列の common schema に揃えた (`s3_view_component_features_3fold.pkl`)。
+
+**full-evidence scorer 比較 (fixed tau=0.25, leaf7, det-NaN 3-fold)**: view-component evidence を含む full 188-feature baseline は raw PQ fold0 **0.467979** / fold2 **0.465705**、mean **0.466842**。従来の 2-fold leaf7 raw (fold0 0.464909 / fold2 0.463031) から両 foldで約 +0.003 改善し、画像多様性の効果は full evidence でも fold-stable だった。一方、cnxL independent evidence 追加は fold0 0.4671 / fold2 0.4668、R34+cnxL full 追加は fold0 0.4663 / fold2 0.4651 で、baseline を超えなかった。独立 U-Net evidence は redraw map としては有効だが、scorer feature としては現時点で不採用という結論を再確認した。
+
+**採用更新**: full-evidence 3-fold det-NaN scorer (`s3_3fold_detnan_vc_scores.pkl`) を cnxL+R34 winner-exact redraw map・tau0.25・radius2 で後処理すると、fold0 **0.470929** / fold2 **0.469763**、mean **0.470346**。旧採用 mean 0.468459 から +0.00189 で、fold0 +0.00262・fold2 +0.00116 と両 foldで改善した。したがってこの構成を新しい採用 best とする。0.48 target との残差は約 **0.00965**。成果物: `s3_3fold_detnan_vc_results.json`, `s4_redraw_3fold_detnan_vc_cnxl_r34.json` (いずれも `C:/work/solar_counterfactual`)。
+
+**fold1 PQ の注意**: fold1 test PQ は detector evidence 欠損の distribution artifact であり、引き続き評価不能として扱う。fold1 rows は fold0/2 を評価するときの追加学習証拠としてのみ使う。
+
+**並行 integration**: foreign worktree の `s11_fold1_integration.py` は以前 Errno 28 で停止していたが、C:/G: 双方に 80GB 以上の空きを確認し、同一 `devin` owner・非稼働を確認したうえで再開した。結果はまだ出ていない。
+
+**detector-bank feasibility**: prod detector については honest fold1 YOLO 重み `runs/yolo_fold_1/weights/best.pt` と fold1 refiner `artifacts/mediseg_edgeattnet_refiner_fold1_resume.pt` が既に存在するため、fold1 cache は inference-only で作成できる見込み。一方、yolo26/sptal の fold1 honest 重みは存在せず、v121/v134 recipe の fold1 mirror 学習が必要。概算では yolo26 約3.5h + sptal 約2.25h の L4 学習で、キャッシュ inference を含めても 20 units 未満と見込まれる。これが残り 0.00965 を埋める最優先 structural improvement である。
+
+## 2026-12-01 — union-pool integration negative / honest fold1 prod cache / partial detector evidence negative
+
+**parallel union-pool closeout**: foreign-but-devin worktree の 3-fold union-pool integration は完了したが、heldout redraw PQ は fold0 **0.4602** / fold2 **0.4604** (`s4_3fold_cnxl_results.md`)。report 名通り redraw map は cnxL で、採用 line の cnxL+R34 winner exact redraw とは完全同条件ではないものの、採用 mean 0.470346 を大きく下回るため現時点では negative/comparison result として close する。
+
+**honest fold1 prod cache**: existing fold1 prod YOLO weight (`44ba9381a575...`) と fold1 refiner (`best_model` export sha256 `85b57ea7...`) を使い、Drive mount に依存しない self-contained Colab job で v140 schema の hflip OOF cache を作った。fold0 reference 10枚 self-test は mean count ratio **0.9746**、mean symmetric best-IoU **0.9553**、conf prefix MAE **0.0180** で、既存 hflip cache pipeline を十分に再現した。fold1 cache は 236 images / 3,147 proposals、sha256 `ed3d09259187d42bd047e5373911314ad7f28a1469f5af17823a376355467b08`。tuple schema・RLE size/counts は既存 cache と一致。
+
+**partial detector evidence scorer**: fold1 の prod features を real evidence として patch し、yolo26/sptal と incomplete cross-family aggregate は NaN missing に保持した (`s3_tree_dataset_v2_3fold_prodf1_detnan.pkl`)。cross-detector interaction は missing family がある行で skipna=False の NaN になるよう修正した。full 188-feature leaf7 scorer (fixed tau=0.25) の raw PQ は fold0 **0.4660** / fold2 **0.4639**。cnxL+R34 redraw 後は fold0 **0.4696** / fold2 **0.4674**、mean **0.4685** で、採用 best mean **0.470346** を超えなかった。fold1 PQ 0.124 は train/test detector-evidence distribution mismatch の artifact であり評価値として使わない。
+
+**結論**: prod-only partial detector evidence は採用 line を改善しなかった。残り bottleneck はやはり yolo26/sptal を含む full honest fold1 detector bank であり、v121/v134 recipe の fold1 mirror training が必要という判断を維持する。なお初回 cache 生成は成功したが、手動 download 時の Git Bash path conversion (`/content` の誤変換) で download できず session を先に停止したため artifact を喪失し、同じ job を再実行した。driver 経由では download が stop 前に行われることを確認済み。
+
+## 2026-12-13 — s7 yolo26 fold1 mirror 完走 + full honest detector bank 3-fold 評価（fold1 崩壊解消）
+
+**s7 yolo26 fold1 mirror training resume 完了**: 12/3 に VM 消失で中断していた yolo26 fold1 mirror（v121 recipe、folds 0+2 学習・fold1 評価）を periodic-download 済み last.pt（epoch 47、sha256 `0aaa7f5e…`）から resume。T4 で epoch 48→70 を完走し、honest fold1 OOF cache を生成（236 images / 3,289 proposals）。成果物 sha256: best.pt `897d40eb…`、cache `dceb3bbe…`（共に manifest 照合済み、Drive `artifacts/fold1_detector_mirrors/` + `oof_caches/`）。これで **3 detector（prod/yolo26/sptal）× 3 fold の honest OOF detector bank が完備** — 12/1 付で「残り bottleneck」と記録した fold1 mirror 学習が全て揃った。sptal fold1 は 12/2 完走済み。
+
+**full-bank dataset**: `s3_patch_fold1_full_detector_bank.py` で fold1 の 50,929 rows に 3 detector 全証拠（per-family IoU/conf/hits + cross-family aggregate）を書き込み `s3_tree_dataset_v2_3fold_fullbank.pkl`（149,569 rows）を生成。detnan 版の fold1 NaN-missing workaround を real evidence で置き換えた形。
+
+**scorer 評価（cross-fit LightGBM + Tree-DP、fixed tau=0.25、leaf7/min60/lr0.05/record/seed3）**:
+
+| 構成 | fold0 | fold1 | fold2 |
+|---|---:|---:|---:|
+| fullbank base149 raw | 0.4638 | 0.4639 | 0.4640 |
+| fullbank +redraw(s1 probmap) | 0.4665 | 0.4672 | 0.4673 |
+| fullbank+vc 188feat raw | 0.4651 | 0.4630 | 0.4632/0.4645 |
+| **fullbank+vc +cnxlR34 redraw（winner-exact）** | **0.4689** | **0.4679** | **0.4667** |
+
+**解釈**:
+1. **fold1 崩壊は証拠欠損 artifact と確定** — full evidence で fold1 PQ 0.4679（他 fold と同水準）。det-NaN trick で fold1 rows を弱証拠として使い fold1 test を捨てる設計は、real evidence では不要かつ僅かに不利だった。
+2. **fold0/2 比較では detnan_vc 採用 line より -0.0025**（fold0/2 mean 0.4678 vs 0.4703）。real fold1 detector evidence は fold0/2 test を改善しなかった — 多様性の恩恵は小さく、採用 best 更新には至らず。ただし detnan 版の fold0/2 数値は「fold1 を評価不能にしたまま」の条件付きであり、**全 fold が統計的に valid な唯一の構成は fullbank であり、その uniform ~0.468 が本パイプラインの honest 実力**と記録する。
+3. **consensus ルール基底（~0.448）比では +0.019** — detector-instance 単位の反実仮想実験（LightGBM 0.4286 < consensus 0.4485）は陰性だったが、**component-tree node + probmap + full detector-bank 特徴では learned selection が一貫して有効**。勝者（Mirbahar 型: 確率マップ成分木ノード採点 + Tree-DP）の設計が我々のデータ上でも方向として正しいことを定量裏付け。回収量は oracle gap +0.128 のうち ~15% 程度。
+4. 残差: fullbank 0.468 vs oracle 天井 0.586 → まだ ~0.12 の選択ギャップが残る（勝者が示すように seed 平均・16-view 推論・リッチな semantic 特徴が必要な領域）。
+
+成果物: `s3_tree_dataset_v2_3fold_fullbank.pkl`、`s3_3fold_fullbank_l7_results.json`/`scores.pkl`、`s3_3fold_fullbank_vc_results.json`/`scores.pkl`、`s4_redraw_3fold_fullbank_l7.json`、`s4_redraw_3fold_fullbank_vc_cnxl_r34.json`（いずれも `C:/work/solar_counterfactual`）、Drive manifest/receipt `artifacts/fold1_detector_mirrors/yolo26_fold1_*`。

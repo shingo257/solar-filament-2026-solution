@@ -1,0 +1,153 @@
+{
+  "tau": 0.25,
+  "variants": [
+    "band_r2_w05",
+    "comp_r2_w05",
+    "comp_r4_w05",
+    "comp_r4_w10",
+    "comp_r6_w05"
+  ],
+  "folds": {
+    "0": {
+      "raw": {
+        "pq": 0.46198262375354054,
+        "sq": 0.6874923537259505,
+        "rq": 0.6719821991470425,
+        "tp": 1812,
+        "fp": 832,
+        "fn": 937,
+        "denominator": 2696.5,
+        "iou_threshold": 0.5,
+        "metric_version": "official-v1-2026-08-15"
+      },
+      "redraw": {
+        "band_r2_w05": {
+          "pq": 0.4637833130820179,
+          "sq": 0.6901720219236541,
+          "rq": 0.6719821991470425,
+          "tp": 1812,
+          "fp": 832,
+          "fn": 937,
+          "denominator": 2696.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15"
+        },
+        "comp_r2_w05": {
+          "pq": 0.4635223270456645,
+          "sq": 0.6901645250572248,
+          "rq": 0.6716113480437604,
+          "tp": 1811,
+          "fp": 833,
+          "fn": 938,
+          "denominator": 2696.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15"
+        },
+        "comp_r4_w05": {
+          "pq": 0.46368479403811574,
+          "sq": 0.6900254123199664,
+          "rq": 0.6719821991470425,
+          "tp": 1812,
+          "fp": 832,
+          "fn": 937,
+          "denominator": 2696.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15"
+        },
+        "comp_r4_w10": {
+          "pq": 0.46123547658623687,
+          "sq": 0.6898066903021562,
+          "rq": 0.6686445392175042,
+          "tp": 1803,
+          "fp": 841,
+          "fn": 946,
+          "denominator": 2696.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15"
+        },
+        "comp_r6_w05": {
+          "pq": 0.4635956356824792,
+          "sq": 0.6898927326809079,
+          "rq": 0.6719821991470425,
+          "tp": 1812,
+          "fp": 832,
+          "fn": 937,
+          "denominator": 2696.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15"
+        }
+      }
+    },
+    "2": {
+      "raw": {
+        "pq": 0.46221633886186186,
+        "sq": 0.6893531373103322,
+        "rq": 0.6705073406430032,
+        "tp": 1804,
+        "fp": 792,
+        "fn": 981,
+        "denominator": 2690.5,
+        "iou_threshold": 0.5,
+        "metric_version": "official-v1-2026-08-15"
+      },
+      "redraw": {
+        "band_r2_w05": {
+          "pq": 0.4645708150276806,
+          "sq": 0.6924807633418141,
+          "rq": 0.6708790187697454,
+          "tp": 1805,
+          "fp": 791,
+          "fn": 980,
+          "denominator": 2690.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15"
+        },
+        "comp_r2_w05": {
+          "pq": 0.46399306076641483,
+          "sq": 0.6923867609495502,
+          "rq": 0.6701356625162609,
+          "tp": 1803,
+          "fp": 793,
+          "fn": 982,
+          "denominator": 2690.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15"
+        },
+        "comp_r4_w05": {
+          "pq": 0.46444353818783907,
+          "sq": 0.6922910468112915,
+          "rq": 0.6708790187697454,
+          "tp": 1805,
+          "fp": 791,
+          "fn": 980,
+          "denominator": 2690.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15"
+        },
+        "comp_r4_w10": {
+          "pq": 0.4647104040901218,
+          "sq": 0.6915394591838898,
+          "rq": 0.6719940531499721,
+          "tp": 1808,
+          "fp": 788,
+          "fn": 977,
+          "denominator": 2690.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15"
+        },
+        "comp_r6_w05": {
+          "pq": 0.46434027138764505,
+          "sq": 0.6921371192069024,
+          "rq": 0.6708790187697454,
+          "tp": 1805,
+          "fp": 791,
+          "fn": 980,
+          "denominator": 2690.5,
+          "iou_threshold": 0.5,
+          "metric_version": "official-v1-2026-08-15"
+        }
+      }
+    }
+  },
+  "elapsed_sec": 341.9864978790283
+}
